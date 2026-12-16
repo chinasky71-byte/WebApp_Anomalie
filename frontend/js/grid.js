@@ -1,0 +1,697 @@
+// Griglia di inserimento stile Excel (comportamento del mockup approvato), collegata alle API.
+import { get, post, put, ApiError } from './api.js';
+import {
+  FIELDS, NUM_FIELDS, LBL, API_TO_GRID, GRID_TO_API, validate, sanitize, isEmpty, isQuietError,
+} from './rules.js';
+
+const $ = id => document.getElementById(id);
+const CHIP = {
+  nuova: 'Nuova', incompleta: 'Incompleta', nonsalvata: 'Non salvata', salvataggio: 'Salvataggio…',
+  da_validare: 'Da validare', da_correggere: 'Da correggere', validata: 'Validata', inviata: 'Inviata',
+};
+const PREFS_KEY = 'registro.grid.prefs';
+const pad = n => String(n).padStart(2, '0');
+const hhmm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
+const toComma = v => (v == null ? '' : String(v).replace('.', ','));
+
+function fmtStamp(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d)) return '';
+  return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + hhmm(d);
+}
+function fmtShortDate(iso) {
+  if (!iso) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  return m ? m[3] + '/' + m[2] + '/' + m[1].slice(2) : iso;
+}
+function isoDaysAgo(n) {
+  const d = new Date(); d.setDate(d.getDate() - n);
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+}
+
+let keySeq = 0;
+
+export class Grid {
+  constructor({ user, onSaveTime }) {
+    this.user = user;
+    this.onSaveTime = onSaveTime || (() => {});
+    this.rows = [];
+    this.active = null;
+    this.mode = 'ins';
+    this.caus = new Map();      // causali attive (tendina)
+    this.causAll = new Map();   // + causali disattivate ancora usate da righe esistenti
+    this.body = $('grid-body');
+    this.table = $('grid');
+    this.prefs = Object.assign({ proto: true, riv: true, note: true, compatta: false }, this.loadPrefs());
+    this.bind();
+    this.applyPrefs();
+  }
+
+  // ------------------------------------------------------------------ preferenze blocchi
+  loadPrefs() { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch (e) { return {}; } }
+  savePrefs() { try { localStorage.setItem(PREFS_KEY, JSON.stringify(this.prefs)); } catch (e) { /* ignorato */ } }
+  applyPrefs() {
+    const p = this.prefs;
+    this.table.classList.toggle('no-proto', !p.proto);
+    this.table.classList.toggle('no-riv', !p.riv);
+    this.table.classList.toggle('no-note', !p.note);
+    this.table.classList.toggle('compatta', !!p.compatta);
+    document.querySelectorAll('[data-block]').forEach(b => {
+      const on = !!p[b.dataset.block];
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    const d = $('btn-dens');
+    d.classList.toggle('on', !!p.compatta);
+    d.setAttribute('aria-pressed', String(!!p.compatta));
+  }
+
+  // ------------------------------------------------------------------ eventi
+  bind() {
+    document.querySelectorAll('[data-block]').forEach(b => b.addEventListener('click', () => {
+      this.prefs[b.dataset.block] = !this.prefs[b.dataset.block];
+      this.applyPrefs(); this.savePrefs();
+    }));
+    $('btn-dens').addEventListener('click', () => {
+      this.prefs.compatta = !this.prefs.compatta; this.applyPrefs(); this.savePrefs();
+    });
+    $('btn-add').addEventListener('click', () => {
+      const last = this.rows.length - 1;
+      if (last < 0) { this.appendRow(true); return; }
+      this.move(last, last + 1, 'o_cod');
+    });
+    $('btn-dup').addEventListener('click', () => this.copyRow(this.active));
+    $('btn-save').addEventListener('click', () => { if (this.active != null) this.commit(this.active, true); });
+
+    this.body.addEventListener('input', e => this.onInput(e));
+    this.body.addEventListener('change', e => this.onChange(e));
+    this.body.addEventListener('focusin', e => this.onFocus(e));
+    this.body.addEventListener('keydown', e => this.onKey(e));
+    window.addEventListener('beforeunload', e => {
+      if (this.rows.some(r => r.dirty && !(r.id == null && isEmpty(r.f)))) { e.preventDefault(); e.returnValue = ''; }
+    });
+  }
+
+  hasUnsaved() { return this.rows.some(r => r.dirty && !(r.id == null && isEmpty(r.f))); }
+
+  // ------------------------------------------------------------------ dati
+  setCausali(list) {
+    this.caus = new Map(list.map(c => [String(c.id), c]));
+    this.causAll = new Map(this.caus);
+  }
+
+  fromApi(a) {
+    const f = {};
+    FIELDS.forEach(k => { f[k] = ''; });
+    Object.keys(a).forEach(k => {
+      const g = API_TO_GRID[k] || k;
+      if (g in f) f[g] = a[k] == null ? '' : String(a[k]);
+    });
+    NUM_FIELDS.forEach(k => { f[k] = toComma(f[k]); });
+    if (a.causale_id != null && !this.causAll.has(String(a.causale_id))) {
+      this.causAll.set(String(a.causale_id), {
+        id: a.causale_id, label: a.causale_label || 'Causale ' + a.causale_id,
+        value_kind: a.causale_value_kind || 'none', richiede_rivendita: false, inactive: true,
+      });
+    }
+    return {
+      key: ++keySeq, id: a.id, status: a.status, row_version: a.row_version, f,
+      dirty: false, showErr: false, serverErrs: {}, saving: false, editSeq: 0, pending: false,
+      adminNote: a.status === 'da_correggere' ? (a.correction_note || '') : '',
+      by: a.created_by ? a.created_by.display_name : '', createdAt: a.created_at, updatedAt: a.updated_at,
+      proto: {
+        sent: !!a.invio_effettuato, data: a.data_invio, prog: a.invio_prog, sett: a.settimana, mese: a.mese,
+        agente: a.agente || '', allp: a.o_allegato_n, allr: a.r_allegati_n,
+      },
+    };
+  }
+
+  blankRow() {
+    const f = {};
+    FIELDS.forEach(k => { f[k] = ''; });
+    return {
+      key: ++keySeq, id: null, status: 'bozza', row_version: 0, f, dirty: false, showErr: false,
+      serverErrs: {}, saving: false, editSeq: 0, pending: false, adminNote: '', by: this.user.display_name,
+      createdAt: null, updatedAt: null, proto: { sent: false },
+    };
+  }
+
+  payload(r) {
+    const out = {};
+    FIELDS.forEach(k => { out[GRID_TO_API[k] || k] = String(r.f[k] || '').trim(); });
+    const c = this.causAll.get(String(r.f.caus));
+    if (!c || c.value_kind === 'none') out.causale_value = '';
+    out.causale_id = r.f.caus ? Number(r.f.caus) : null;
+    if (r.id != null) out.row_version = r.row_version;
+    return out;
+  }
+
+  async load(mode, filters) {
+    this.mode = mode;
+    const mine = this.user.role === 'admin' ? '&created_by=' + this.user.id : '';
+    let items = [];
+    if (mode === 'ins') {
+      // Righe ancora aperte + quelle validate/inviate degli ultimi 30 giorni (contesto, sola lettura)
+      const [open, closed] = await Promise.all([
+        get('/api/anomalie?status=da_validare,da_correggere&limit=2000' + mine),
+        get('/api/anomalie?status=validata,inviata&limit=2000&data_da=' + isoDaysAgo(30) + mine),
+      ]);
+      items = open.items.concat(closed.items);
+    } else {
+      const q = new URLSearchParams({ limit: '2000' });
+      if (filters.status) q.set('status', filters.status);
+      if (filters.anno) q.set('anno', filters.anno);
+      if (filters.da) q.set('data_da', filters.da);
+      if (filters.a) q.set('data_a', filters.a);
+      const res = await get('/api/anomalie?' + q.toString() + mine);
+      items = res.items;
+      this.truncated = res.total > res.items.length ? res.total : 0;
+    }
+    items.sort((x, y) => x.id - y.id);
+    this.rows = items.map(a => this.fromApi(a));
+    if (mode === 'ins') this.rows.push(this.blankRow());
+    this.active = null;
+    this.renderAll();
+    if (mode === 'ins') {
+      const i = this.rows.length - 1;
+      this.active = i;
+      this.updateRow(i);
+      this.setMsg('Sei sulla riga ' + (i + 1) + ': compila i campi gialli. Shift+Ins copia il valore dalla riga sopra.', 'info');
+      this.focusCell(i, 'o_cod');
+    } else {
+      const n = this.rows.length;
+      this.setMsg(n ? (this.truncated ? 'Mostrate le prime ' + n + ' righe di ' + this.truncated + ': restringi i filtri.' : n + (n === 1 ? ' riga trovata.' : ' righe trovate.'))
+        : 'Nessuna riga con questi filtri.', 'info');
+      this.renderDetail();
+    }
+    this.renderCounts();
+  }
+
+  // ------------------------------------------------------------------ DOM
+  causOptions(r) {
+    const opts = ['<option value="">— scegli causale —</option>'];
+    const html = s => s.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    this.caus.forEach(c => { opts.push('<option value="' + c.id + '">' + html(c.label) + '</option>'); });
+    const cur = r.f.caus;
+    if (cur && !this.caus.has(String(cur))) {
+      const c = this.causAll.get(String(cur));
+      opts.push('<option value="' + html(String(cur)) + '">' + html(c ? c.label : 'Causale ' + cur) + ' (non più in elenco)</option>');
+    }
+    return opts.join('');
+  }
+
+  buildRow(r, i) {
+    const tr = document.createElement('tr');
+    const inp = (f, cls, attrs) => {
+      const td = document.createElement('td');
+      const el = document.createElement('input');
+      el.className = 'in' + (cls ? ' ' + cls : '');
+      el.dataset.f = f;
+      Object.entries(attrs || {}).forEach(([k, v]) => el.setAttribute(k, v));
+      td.appendChild(el);
+      return td;
+    };
+    const sel = (f, options, label, cls) => {
+      const td = document.createElement('td');
+      if (cls) td.className = cls;
+      const el = document.createElement('select');
+      el.className = 'in';
+      el.dataset.f = f;
+      el.setAttribute('aria-label', label);
+      el.innerHTML = options;
+      td.appendChild(el);
+      return td;
+    };
+    const ro = (cls, title) => {
+      const td = document.createElement('td');
+      td.className = 'ro ' + cls;
+      if (title) td.title = title;
+      return td;
+    };
+    const UM = '<option value="">—</option><option value="cf">cf</option><option value="kg">kg</option>';
+
+    const n = document.createElement('td'); n.className = 'stk s0 ro'; tr.appendChild(n);
+    const st = document.createElement('td'); st.className = 'stk s1';
+    const chip = document.createElement('span'); chip.className = 'chip'; st.appendChild(chip); tr.appendChild(st);
+    // Protocollo A–G (sola lettura)
+    const pa = ro('b-proto p-a'); tr.appendChild(pa);
+    const pb = ro('b-proto p-b', 'Valorizzata all\'invio'); tr.appendChild(pb);
+    const pc = ro('b-proto p-c'); tr.appendChild(pc);
+    const pe = ro('b-proto p-b'); tr.appendChild(pe);
+    const pf = ro('b-proto p-b'); tr.appendChild(pf);
+    const pg = ro('b-proto p-g', 'Si compilerà dall\'anagrafica agenti (fase successiva)'); tr.appendChild(pg);
+    // Origine K–R
+    tr.appendChild(inp('o_cod', '', { inputmode: 'numeric', maxlength: '10', 'aria-label': 'Codice cliente', autocomplete: 'off' }));
+    tr.appendChild(inp('o_den', 'left', { maxlength: '80', 'aria-label': 'Denominazione cliente', autocomplete: 'off' }));
+    tr.appendChild(inp('o_doc', '', { inputmode: 'numeric', maxlength: '12', 'aria-label': 'Documento', autocomplete: 'off' }));
+    tr.appendChild(inp('o_data', '', { type: 'date', 'aria-label': 'Data documento', min: '2000-01-01', max: '2100-12-31' }));
+    const ctd = document.createElement('td');
+    const cdiv = document.createElement('div'); cdiv.className = 'caus';
+    const csel = document.createElement('select'); csel.className = 'in'; csel.dataset.f = 'caus';
+    csel.setAttribute('aria-label', 'Causale'); csel.innerHTML = this.causOptions(r);
+    const cspan = document.createElement('span'); cspan.className = 'cval';
+    const cin = document.createElement('input'); cin.className = 'in'; cin.dataset.f = 'cval';
+    cin.setAttribute('inputmode', 'decimal'); cin.setAttribute('autocomplete', 'off'); cin.setAttribute('maxlength', '12');
+    const cunit = document.createElement('b');
+    cspan.append(cin, cunit); cdiv.append(csel, cspan); ctd.appendChild(cdiv); tr.appendChild(ctd);
+    tr.appendChild(inp('o_prod', '', { maxlength: '60', 'aria-label': 'Descrizione prodotto', autocomplete: 'off' }));
+    tr.appendChild(sel('o_um', UM, 'Unità di misura'));
+    tr.appendChild(inp('o_qta', 'right', { inputmode: 'decimal', maxlength: '14', 'aria-label': 'Quantità', autocomplete: 'off' }));
+    const pr = ro('p-y', 'Numerato dal sistema all\'invio'); tr.appendChild(pr);
+    const sep = document.createElement('td'); sep.className = 'sep'; tr.appendChild(sep);
+    // Rivendita T–AA
+    const riv = [
+      inp('r_cod', '', { inputmode: 'numeric', maxlength: '10', 'aria-label': 'Codice cliente rivendita', autocomplete: 'off' }),
+      inp('r_den', 'left', { maxlength: '80', 'aria-label': 'Denominazione cliente rivendita', autocomplete: 'off' }),
+      inp('r_doc', '', { maxlength: '30', 'aria-label': 'Documento rivendita', autocomplete: 'off' }),
+      inp('r_data', '', { type: 'date', 'aria-label': 'Data rivendita', min: '2000-01-01', max: '2100-12-31' }),
+      sel('r_um', UM, 'Unità di misura rivendita'),
+      inp('r_qta', 'right', { inputmode: 'decimal', maxlength: '14', 'aria-label': 'Quantità rivendita', autocomplete: 'off' }),
+      inp('r_prezzo', 'right', { inputmode: 'decimal', maxlength: '12', placeholder: '0,00', 'aria-label': 'Prezzo rivendita in euro', autocomplete: 'off' }),
+      inp('r_sconto', 'right', { inputmode: 'decimal', maxlength: '6', placeholder: '%', 'aria-label': 'Sconto rivendita in percentuale', autocomplete: 'off' }),
+    ];
+    riv.forEach(td => { td.classList.add('b-riv'); tr.appendChild(td); });
+    const pra = ro('b-riv p-y', 'Numerato dal sistema all\'invio'); tr.appendChild(pra);
+    // Note e DDT AC–AE
+    const notes = [
+      inp('note', 'left note', { maxlength: '200', 'aria-label': 'Altre note', autocomplete: 'off' }),
+      inp('ddt_n', '', { maxlength: '30', 'aria-label': 'Numero DDT rivendita', autocomplete: 'off' }),
+      sel('ddt_firm', '<option value="">—</option><option value="si">Sì, ricevuta</option><option value="no">Non ancora</option>', 'Copia DDT rivendita firmato'),
+    ];
+    notes.forEach(td => { td.classList.add('b-note'); tr.appendChild(td); });
+
+    const cells = {};
+    tr.querySelectorAll('[data-f]').forEach(el => { cells[el.dataset.f] = el; });
+    r.dom = { tr, n, chip, pa, pb, pc, pe, pf, pg, pr, pra, cells, cspan, cunit, csel };
+    r.causHtml = csel.innerHTML;
+    return tr;
+  }
+
+  renderAll() {
+    this.body.textContent = '';
+    if (!this.rows.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td'); td.colSpan = 30; td.className = 'nodata';
+      td.textContent = 'Nessuna riga da mostrare.';
+      tr.appendChild(td); this.body.appendChild(tr);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    this.rows.forEach((r, i) => { frag.appendChild(this.buildRow(r, i)); });
+    this.body.appendChild(frag);
+    this.rows.forEach((r, i) => this.updateRow(i));
+  }
+
+  locked(r) { return this.mode === 'readonly' || r.status === 'validata' || r.status === 'inviata'; }
+
+  rowErrors(r) {
+    const errs = validate(r.f, this.causAll);
+    Object.keys(r.serverErrs).forEach(k => { errs[API_TO_GRID[k] || k] = r.serverErrs[k]; });
+    return errs;
+  }
+
+  chipKey(r, errs) {
+    if (r.saving) return 'salvataggio';
+    if (r.id == null) {
+      if (isEmpty(r.f)) return 'nuova';
+      return r.showErr && Object.keys(errs).length ? 'incompleta' : 'nonsalvata';
+    }
+    if (r.dirty) return r.showErr && Object.keys(errs).length ? 'incompleta' : 'nonsalvata';
+    return r.status;
+  }
+
+  updateRow(i) {
+    const r = this.rows[i];
+    if (!r || !r.dom) return;
+    const d = r.dom;
+    const lk = this.locked(r);
+    const errs = this.rowErrors(r);
+    r._errs = errs;
+    d.tr.className = (i === this.active ? 'sel' : '') + (lk ? ' lock' : '');
+    d.n.textContent = String(i + 1);
+    const key = this.chipKey(r, errs);
+    r._key = key;
+    d.chip.className = 'chip ' + key;
+    d.chip.textContent = CHIP[key] || key;
+    d.chip.title = r.adminNote || CHIP[key] || key;
+    // Protocollo
+    const p = r.proto;
+    if (p.sent) {
+      if (!d.pa.firstChild) d.pa.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#C00000" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Inviata"><path d="M4 12l5 5L20 6"></path></svg>';
+    } else d.pa.textContent = '';
+    d.pb.textContent = p.sent ? fmtShortDate(p.data) : '';
+    d.pc.textContent = p.sent && p.prog != null ? String(p.prog) : '';
+    d.pe.textContent = p.sent && p.sett != null ? String(p.sett) : '';
+    d.pf.textContent = p.sent && p.mese != null ? String(p.mese) : '';
+    d.pg.textContent = p.agente || '—';
+    d.pr.textContent = p.sent && p.allp != null ? String(p.allp) : '';
+    d.pra.textContent = p.sent && p.allr != null ? String(p.allr) : '';
+    // Causale
+    const html = this.causOptions(r);
+    if (html !== r.causHtml) { d.csel.innerHTML = html; r.causHtml = html; }
+    const c = this.causAll.get(String(r.f.caus));
+    const k = c ? c.value_kind : 'none';
+    const showCv = k === 'eur' || k === 'percent';
+    d.cspan.classList.toggle('show', showCv);
+    d.cunit.textContent = k === 'eur' ? '€' : '%';
+    const cv = d.cells.cval;
+    cv.placeholder = k === 'eur' ? '0,00' : '0';
+    cv.setAttribute('aria-label', k === 'eur' ? 'Importo in euro della causale' : 'Percentuale di sconto della causale');
+    d.cells.o_qta.placeholder = r.f.o_um === 'cf' ? 'intero' : (r.f.o_um === 'kg' ? '0,000' : '');
+    d.cells.r_qta.placeholder = r.f.r_um === 'cf' ? 'intero' : (r.f.r_um === 'kg' ? '0,000' : '');
+    // Valori, errori, blocco
+    const fromServer = new Set(Object.keys(r.serverErrs).map(k => API_TO_GRID[k] || k));
+    FIELDS.forEach(f => {
+      const el = d.cells[f];
+      if (!el) return;
+      el.dataset.i = String(i);
+      const v = r.f[f] == null ? '' : r.f[f];
+      if (el.value !== v) el.value = v;
+      el.disabled = lk;
+      const m = errs[f];
+      const show = !!m && (r.showErr || fromServer.has(f) || !isQuietError(m));
+      el.classList.toggle('err', show);
+      el.title = show ? m : '';
+    });
+    if (i === this.active) this.renderDetail();
+  }
+
+  renderCounts() {
+    let val = 0, cor = 0, inc = 0;
+    this.rows.forEach(r => {
+      const k = r._key || this.chipKey(r, this.rowErrors(r));
+      if (k === 'da_validare') val++;
+      if (k === 'da_correggere') cor++;
+      if (k === 'incompleta') inc++;
+    });
+    $('c-tot').textContent = String(this.rows.filter(r => !(r.id == null && isEmpty(r.f))).length);
+    $('c-val').textContent = String(val);
+    $('c-cor').textContent = String(cor);
+    $('c-inc').textContent = String(inc);
+  }
+
+  renderDetail() {
+    const r = this.active != null ? this.rows[this.active] : null;
+    const chip = $('det-chip'), note = $('det-note'), errsEl = $('det-errs'), ok = $('det-ok');
+    if (!r) {
+      $('det-h').textContent = 'Nessuna riga selezionata';
+      $('det-meta').textContent = 'Clicca una cella della griglia.';
+      chip.hidden = true; note.hidden = true; errsEl.hidden = true; ok.hidden = true;
+      return;
+    }
+    const i = this.active;
+    $('det-h').textContent = 'Riga ' + (i + 1) + (r.f.o_den ? ' · ' + r.f.o_den : '');
+    let meta;
+    if (r.id == null) meta = 'Nuova riga di ' + (r.by || 'te') + ', non ancora salvata.';
+    else {
+      meta = 'Inserita da ' + (r.by || '—') + (r.createdAt ? ' il ' + fmtStamp(r.createdAt) : '');
+      if (r.updatedAt && r.updatedAt !== r.createdAt) meta += ' · ultimo salvataggio ' + fmtStamp(r.updatedAt);
+      if (r.proto.sent) meta += ' · inviata con prog. ' + r.proto.prog + ' del ' + fmtShortDate(r.proto.data);
+    }
+    $('det-meta').textContent = meta;
+    const key = r._key || 'nuova';
+    chip.hidden = false; chip.className = 'chip ' + key; chip.textContent = CHIP[key] || key;
+    note.hidden = !r.adminNote;
+    $('det-note-text').textContent = r.adminNote || '';
+    const empty = r.id == null && isEmpty(r.f);
+    const list = Object.keys(r._errs || {});
+    errsEl.textContent = '';
+    if (list.length && !empty) {
+      list.forEach(f => {
+        const li = document.createElement('li');
+        const b = document.createElement('strong'); b.textContent = LBL[f] || f;
+        li.append(b, ': ' + r._errs[f]);
+        errsEl.appendChild(li);
+      });
+      errsEl.hidden = false; ok.hidden = true;
+    } else {
+      errsEl.hidden = true; ok.hidden = false;
+      ok.textContent = empty ? 'Riga vuota: inizia dal Codice Cliente, oppure premi Ctrl+Shift+Ins per copiare la riga sopra.'
+        : this.locked(r) ? 'Riga ' + (r.proto.sent || r.status === 'inviata' ? 'inviata' : 'validata dall\'amministratore') + ': in sola lettura.'
+          : 'Tutti i campi obbligatori sono a posto.';
+    }
+  }
+
+  setMsg(text, tone) {
+    const m = $('msg');
+    m.className = 'msg' + (tone === 'err' ? ' err' : tone === 'ok' ? ' ok' : '');
+    $('msg-text').textContent = text;
+  }
+
+  focusCell(i, f) {
+    const r = this.rows[i];
+    if (!r || !r.dom) return;
+    let el = r.dom.cells[f];
+    if (!el || el.disabled || el.offsetParent === null) el = r.dom.cells.o_cod;
+    if (el && !el.disabled) { el.focus(); if (el.select && el.type !== 'date' && el.tagName === 'INPUT') el.select(); }
+  }
+
+  // ------------------------------------------------------------------ modifica
+  setField(i, f, v, msg) {
+    const r = this.rows[i];
+    if (!r || this.locked(r)) return;
+    const prevKind = (this.causAll.get(String(r.f.caus)) || {}).value_kind;
+    r.f[f] = v;
+    r.dirty = true;
+    r.editSeq++;
+    if (r.serverErrs[GRID_TO_API[f] || f]) delete r.serverErrs[GRID_TO_API[f] || f];
+    if (f === 'caus') {
+      const c = this.causAll.get(String(v));
+      const nk = c ? c.value_kind : undefined;
+      if (prevKind !== nk) r.f.cval = '';
+      delete r.serverErrs.causale_value;
+      if (c && c.richiede_rivendita) {
+        if (!msg) msg = 'Causale «' + c.label + '»: nella rivendita sono obbligatori Codice Cliente, Denominazione, U.M., Quantità e Prezzo.';
+        if (!this.prefs.riv) { this.prefs.riv = true; this.applyPrefs(); this.savePrefs(); }
+      }
+      if (nk === 'eur' || nk === 'percent') {
+        if (!msg) msg = 'Causale «' + c.label + '»: inserisci ' + (nk === 'eur' ? 'l\'importo in euro' : 'la percentuale di sconto') + ' nel campo accanto (obbligatorio).';
+        this.updateRow(i);
+        setTimeout(() => this.focusCell(i, 'cval'), 0);
+      }
+    }
+    if (msg) this.setMsg(msg, 'info');
+    this.updateRow(i);
+    this.renderCounts();
+  }
+
+  onInput(e) {
+    const el = e.target;
+    if (el.tagName !== 'INPUT' || el.type === 'date') return;
+    const f = el.dataset.f, i = +el.dataset.i;
+    const r = this.rows[i];
+    if (!r || this.locked(r)) return;
+    const s = sanitize(f, el.value, r.f);
+    if (s && s.rej) {
+      const pos = Math.max(0, (el.selectionStart || 1) - 1);
+      el.value = r.f[f];
+      try { el.setSelectionRange(pos, pos); } catch (err) { /* ignorato */ }
+      this.setMsg(s.rej + '.', 'err');
+      return;
+    }
+    this.setField(i, f, s);
+  }
+
+  onChange(e) {
+    const el = e.target;
+    if (el.tagName === 'INPUT' && el.type !== 'date') return; // già gestito da input
+    const f = el.dataset.f, i = +el.dataset.i;
+    if (!f) return;
+    this.setField(i, f, el.value);
+  }
+
+  onFocus(e) {
+    const el = e.target;
+    if (!el.dataset || el.dataset.i === undefined) return;
+    const i = +el.dataset.i;
+    const prev = this.active;
+    if (prev === i) return;
+    this.active = i;
+    if (prev != null && this.rows[prev]) this.updateRow(prev);
+    this.updateRow(i);
+    let committing = false;
+    if (prev != null && prev !== i) committing = this.commit(prev, false);
+    if (!committing) {
+      const r = this.rows[i];
+      this.setMsg(this.locked(r) ? 'Riga ' + (i + 1) + ': ' + (r.status === 'inviata' ? 'inviata' : 'validata') + ', in sola lettura.'
+        : 'Riga ' + (i + 1) + ': Shift+Ins copia il valore della cella sopra, Ctrl+Shift+Ins l\'intera riga.', 'info');
+    }
+  }
+
+  onKey(e) {
+    const el = e.target;
+    const f = el.dataset && el.dataset.f;
+    if (!f) return;
+    const i = +el.dataset.i;
+    const isIns = e.key === 'Insert';
+    if (isIns && e.shiftKey && e.ctrlKey) { e.preventDefault(); this.copyRow(i); return; }
+    if ((isIns && e.shiftKey) || (e.ctrlKey && (e.key === '\'' || e.code === 'Quote'))) { e.preventDefault(); this.copyCell(i, f, el); return; }
+    if (e.ctrlKey && (e.key === 's' || e.key === 'S')) { e.preventDefault(); this.commit(i, true); return; }
+    const nav = el.tagName !== 'SELECT' && el.type !== 'date';
+    if (e.key === 'Enter' || (nav && e.key === 'ArrowDown')) { e.preventDefault(); this.move(i, i + 1, f); return; }
+    if (nav && e.key === 'ArrowUp') { e.preventDefault(); this.move(i, i - 1, f); }
+  }
+
+  copyCell(i, f, el) {
+    const r = this.rows[i];
+    if (this.locked(r)) { this.setMsg('La riga ' + (i + 1) + ' è bloccata: non si può modificare.', 'err'); return; }
+    if (i === 0) { this.setMsg('Non c\'è una riga sopra da cui copiare.', 'err'); return; }
+    const src = this.rows[i - 1];
+    let v = src.f[f];
+    if (!String(v || '').trim()) { this.setMsg('La cella della riga sopra è vuota: niente da copiare.', 'err'); return; }
+    if (f === 'caus' && !this.caus.has(String(v))) { this.setMsg('La causale della riga sopra non è più in elenco.', 'err'); return; }
+    if (el) { el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 500); }
+    const shown = f === 'caus' ? this.caus.get(String(v)).label : v;
+    if (f === 'caus') {
+      // la causale porta con sé il suo valore, se ce l'ha
+      this.setField(i, 'caus', v, 'Copiato «' + shown + '» dalla riga ' + i + ' (Shift+Ins).');
+      if (src.f.cval) this.setField(i, 'cval', src.f.cval);
+      setTimeout(() => this.focusCell(i, 'caus'), 0);
+      return;
+    }
+    this.setField(i, f, v, 'Copiato «' + shown + '» dalla riga ' + i + ' (Shift+Ins).');
+    if (el && el.tagName === 'INPUT' && el.type !== 'date') el.select();
+  }
+
+  copyRow(i) {
+    if (i == null || i === 0) { this.setMsg('Non c\'è una riga sopra da copiare.', 'err'); return; }
+    const r = this.rows[i];
+    if (!r) return;
+    if (this.locked(r)) { this.setMsg('La riga ' + (i + 1) + ' è bloccata: non si può modificare.', 'err'); return; }
+    const src = this.rows[i - 1];
+    FIELDS.forEach(f => { r.f[f] = src.f[f]; });
+    if (src.f.caus && !this.caus.has(String(src.f.caus))) { r.f.caus = ''; r.f.cval = ''; }
+    r.dirty = true; r.editSeq++; r.serverErrs = {};
+    this.updateRow(i);
+    this.renderCounts();
+    this.setMsg('Copiata la riga ' + i + ' nella riga ' + (i + 1) + ': cambia ora prodotto e quantità.', 'info');
+    this.focusCell(i, 'o_prod');
+  }
+
+  appendRow(focus) {
+    const r = this.blankRow();
+    this.rows.push(r);
+    if (this.rows.length === 1) this.body.textContent = '';
+    const i = this.rows.length - 1;
+    this.body.appendChild(this.buildRow(r, i));
+    this.updateRow(i);
+    this.renderCounts();
+    if (focus) this.focusCell(i, 'o_cod');
+    return i;
+  }
+
+  move(i, j, f) {
+    const rows = this.rows;
+    if (j < 0) return;
+    if (j >= rows.length) {
+      if (this.mode !== 'ins') return;
+      const r = rows[i];
+      if (r && !this.locked(r)) {
+        if (r.id == null && isEmpty(r.f)) {
+          this.setMsg('La riga ' + (i + 1) + ' è ancora vuota: compilala prima di aprirne un\'altra.', 'info');
+          this.focusCell(i, 'o_cod');
+          return;
+        }
+        const errs = this.rowErrors(r);
+        if ((r.dirty || r.id == null) && Object.keys(errs).length) {
+          this.commit(i, true); // mostra gli errori
+          return;
+        }
+      }
+      // La riga corrente si salva quando il fuoco passa alla nuova (focusin)
+      this.appendRow(true);
+      return;
+    }
+    let k = j; const dir = j > i ? 1 : -1;
+    while (k >= 0 && k < rows.length && this.locked(rows[k])) k += dir;
+    if (k < 0 || k >= rows.length) {
+      if (dir > 0 && this.mode === 'ins') { this.move(i, rows.length, f); return; }
+      this.setMsg('Le righe ' + (dir < 0 ? 'sopra' : 'sotto') + ' sono già validate o inviate: non modificabili.', 'info');
+      return;
+    }
+    this.focusCell(k, f);
+  }
+
+  // ------------------------------------------------------------------ salvataggio
+  /** Salva la riga i se completa. Restituisce true se ha mostrato un messaggio (errore o salvataggio). */
+  commit(i, explicit) {
+    const r = this.rows[i];
+    if (!r || this.locked(r)) return false;
+    if (r.id == null && isEmpty(r.f)) {
+      if (explicit) this.setMsg('La riga ' + (i + 1) + ' è vuota: niente da salvare.', 'info');
+      return explicit;
+    }
+    if (!r.dirty && r.id != null) {
+      if (explicit) this.setMsg('Riga ' + (i + 1) + ': nessuna modifica da salvare.', 'info');
+      return explicit;
+    }
+    if (r.saving) { r.pending = true; return true; }
+    const errs = validate(r.f, this.causAll);
+    const n = Object.keys(errs).length;
+    if (n) {
+      r.showErr = true;
+      this.updateRow(i); this.renderCounts();
+      this.setMsg('Riga ' + (i + 1) + ' non salvata: ' + n + (n === 1 ? ' campo da sistemare' : ' campi da sistemare') + ' (in rosso). Nessuna riga parziale viene registrata.', 'err');
+      return true;
+    }
+    this.save(i);
+    return true;
+  }
+
+  async save(i) {
+    const r = this.rows[i];
+    const seq = r.editSeq;
+    const wasCorr = r.status === 'da_correggere';
+    r.saving = true;
+    this.updateRow(i);
+    try {
+      const body = this.payload(r);
+      const res = r.id == null ? await post('/api/anomalie', body) : await put('/api/anomalie/' + r.id, body);
+      const fresh = this.fromApi(res);
+      r.id = fresh.id; r.status = fresh.status; r.row_version = fresh.row_version;
+      r.adminNote = fresh.adminNote; r.by = fresh.by; r.createdAt = fresh.createdAt; r.updatedAt = fresh.updatedAt;
+      r.proto = fresh.proto;
+      r.serverErrs = {};
+      if (r.editSeq === seq) { r.f = fresh.f; r.dirty = false; r.showErr = false; }
+      const t = hhmm(new Date());
+      this.onSaveTime(t);
+      this.setMsg('Riga ' + (i + 1) + (wasCorr ? ' corretta e rimandata all\'amministratore' : ' salvata alle ' + t + ' · in attesa di validazione') + '.', 'ok');
+    } catch (err) {
+      this.handleSaveError(i, err);
+    } finally {
+      r.saving = false;
+      this.updateRow(i);
+      this.renderCounts();
+      if (r.pending) { r.pending = false; if (r.dirty) this.commit(i, false); }
+    }
+  }
+
+  async handleSaveError(i, err) {
+    const r = this.rows[i];
+    if (!(err instanceof ApiError)) { this.setMsg('Riga ' + (i + 1) + ' non salvata: errore imprevisto.', 'err'); return; }
+    if (err.status === 422 && err.errors) {
+      r.serverErrs = Object.assign({}, err.errors);
+      r.showErr = true;
+      this.setMsg('Riga ' + (i + 1) + ' non salvata: ' + err.message, 'err');
+      return;
+    }
+    if (err.status === 409) {
+      const cur = err.detail && err.detail.current;
+      let fresh = null;
+      if (cur) fresh = this.fromApi(cur);
+      else if (r.id != null) {
+        try { fresh = this.fromApi(await get('/api/anomalie/' + r.id)); } catch (e) { fresh = null; }
+      }
+      if (fresh) {
+        Object.assign(r, { id: fresh.id, status: fresh.status, row_version: fresh.row_version, f: fresh.f, adminNote: fresh.adminNote,
+          proto: fresh.proto, updatedAt: fresh.updatedAt, dirty: false, showErr: false, serverErrs: {} });
+        this.updateRow(i); this.renderCounts();
+      }
+      this.setMsg('Riga ' + (i + 1) + ' non salvata: ' + err.message + '. Ho ricaricato i dati attuali della riga.', 'err');
+      return;
+    }
+    if (err.status === 401) { this.setMsg('Sessione scaduta: accedi di nuovo. La riga ' + (i + 1) + ' non è stata salvata.', 'err'); return; }
+    this.setMsg('Riga ' + (i + 1) + ' non salvata: ' + err.message, 'err');
+  }
+}

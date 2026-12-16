@@ -1,0 +1,32 @@
+# Frontend – Registro Anomalie (Fase 2)
+
+JavaScript puro (moduli ES), nessuna build, nessuna dipendenza: i file di questa cartella sono
+serviti così come sono dal backend FastAPI (`/`), stessa origine delle API.
+
+```
+index.html      unica pagina: accesso, cambio password, griglia, amministrazione
+css/app.css     stile (fedele al mockup approvato); nessuno stile inline, per la CSP
+js/api.js       fetch verso /api con cookie di sessione e header X-CSRF-Token
+js/rules.js     regole di validazione della riga (copia di quelle del server, stessi messaggi)
+js/grid.js      griglia stile Excel: tastiera, salvataggio della riga completa, stati, errori per campo
+js/app.js       avvio, accesso, cambio password obbligatorio, navigazione (#inserimento, #mie, #admin)
+js/admin.js     pannello amministratore
+fonts/          Inter e Carlito (latin, woff2), licenza SIL OFL 1.1: nessuna richiesta a server esterni
+```
+
+## Comportamento della griglia
+
+- Una riga si salva da sola quando il cursore passa a un'altra riga, con **Ctrl+S** o con «Salva riga»,
+  solo se completa e valida (POST nuova, PUT con `row_version` se già salvata). Una riga incompleta
+  non viene mai inviata al server.
+- Errori per campo: quelli del browser compaiono subito; gli errori 422 del server finiscono sulla
+  cella corrispondente. 409 (riga cambiata da altri, già validata) ricarica la riga dal server.
+- Stati: Nuova, Incompleta, Non salvata, Salvataggio… (solo nel browser) e Da validare, Da correggere,
+  Validata, Inviata (dal server). Validata/Inviata sono in sola lettura.
+- La nota di correzione dell'amministratore compare nel riquadro di dettaglio della riga.
+- Tastiera: Shift+Ins / Ctrl+' copiano la cella sopra, Ctrl+Shift+Ins l'intera riga, Invio/↓/↑
+  cambiano riga, Ctrl+S salva.
+- Blocchi Protocollo, Rivendita, Note e la densità compatta si scelgono dalla barra «Blocchi»
+  (ricordati nel browser).
+- «Inserimento» mostra le righe aperte e quelle validate/inviate degli ultimi 30 giorni (data documento);
+  «Le mie anomalie» tutte le proprie righe con filtri per stato, anno e data.

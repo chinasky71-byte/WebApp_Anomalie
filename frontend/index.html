@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Registro Anomalie</title>
+<link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/carlito-400-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+
+<div id="view-loading" class="loading">Caricamento…</div>
+
+<!-- ============================================================ ACCESSO -->
+<div id="view-login" class="auth" hidden>
+  <header class="top">
+    <div class="brand"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#7FD4A0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 9h18M3 15h18M9 3v18"></path></svg>Registro Anomalie</div>
+  </header>
+  <main class="auth-main">
+    <form id="login-form" class="auth-card" novalidate>
+      <h1>Accedi</h1>
+      <p>Inserisci nome utente e password ricevuti dall'amministratore.</p>
+      <div id="login-msg" class="form-msg" role="alert" hidden></div>
+      <div class="field">
+        <label for="login-user">Nome utente</label>
+        <input id="login-user" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="60" required>
+      </div>
+      <div class="field">
+        <label for="login-pass">Password</label>
+        <input id="login-pass" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+      </div>
+      <button type="submit" class="tb primary">Accedi</button>
+    </form>
+  </main>
+</div>
+
+<!-- ============================================================ CAMBIO PASSWORD -->
+<div id="view-password" class="auth" hidden>
+  <header class="top">
+    <div class="brand"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#7FD4A0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 9h18M3 15h18M9 3v18"></path></svg>Registro Anomalie</div>
+  </header>
+  <main class="auth-main">
+    <form id="pw-form" class="auth-card" novalidate>
+      <h1 id="pw-title">Cambia la password</h1>
+      <p id="pw-intro">Al primo accesso devi scegliere una password personale. Almeno 12 caratteri, senza il nome utente.</p>
+      <div id="pw-msg" class="form-msg" role="alert" hidden></div>
+      <div class="field">
+        <label for="pw-cur">Password attuale (provvisoria)</label>
+        <input id="pw-cur" type="password" autocomplete="current-password" maxlength="256" required>
+      </div>
+      <div class="field">
+        <label for="pw-new">Nuova password</label>
+        <input id="pw-new" type="password" autocomplete="new-password" maxlength="128" required aria-describedby="pw-new-hint">
+        <span id="pw-new-hint" class="hint">Almeno 12 caratteri. Consiglio: una frase di 3–4 parole.</span>
+      </div>
+      <div class="field">
+        <label for="pw-rep">Ripeti la nuova password</label>
+        <input id="pw-rep" type="password" autocomplete="new-password" maxlength="128" required>
+      </div>
+      <button type="submit" class="tb primary">Salva la nuova password</button>
+      <button type="button" id="pw-cancel" class="tb" hidden>Annulla</button>
+      <button type="button" id="pw-logout" class="tb">Esci</button>
+    </form>
+  </main>
+</div>
+
+<!-- ============================================================ APPLICAZIONE -->
+<div id="view-app" class="app" hidden>
+  <header class="top">
+    <div class="top-l">
+      <div class="brand"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#7FD4A0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 9h18M3 15h18M9 3v18"></path></svg>Registro Anomalie</div>
+      <nav class="nav" aria-label="Sezioni">
+        <a href="#inserimento" data-nav="inserimento">Inserimento</a>
+        <a href="#mie" data-nav="mie">Le mie anomalie</a>
+        <a href="#admin" data-nav="admin" id="nav-admin" hidden>Amministrazione</a>
+      </nav>
+    </div>
+    <div class="top-r">
+      <span id="save-label" class="muted">Nessun salvataggio in questa sessione</span>
+      <span class="who"><span id="who-ini" class="avatar">?</span><span id="who-name"></span></span>
+      <button type="button" id="btn-pw" class="linkbtn">Password</button>
+      <button type="button" id="btn-logout" class="linkbtn">Esci</button>
+    </div>
+  </header>
+
+  <!-- ---------------------------------------------------------- GRIGLIA -->
+  <main id="page-grid" class="page">
+    <div class="headrow">
+      <div>
+        <h1 id="grid-title">Inserimento anomalie</h1>
+        <p id="grid-sub" class="sub">Registro Protocollo · ogni riga completa si salva da sola quando passi alla riga successiva e va all'amministratore per la validazione.</p>
+      </div>
+      <div class="tools" id="grid-tools">
+        <button type="button" class="tb primary" id="btn-add"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Nuova riga</button>
+        <button type="button" class="tb" id="btn-dup"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path></svg>Copia riga sopra</button>
+        <button type="button" class="tb" id="btn-save"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"></path></svg>Salva riga</button>
+      </div>
+    </div>
+
+    <div class="filters" id="grid-filters" hidden>
+      <label for="f-status">Stato</label>
+      <select id="f-status">
+        <option value="">Tutti</option>
+        <option value="da_correggere">Da correggere</option>
+        <option value="da_validare">Da validare</option>
+        <option value="validata">Validate</option>
+        <option value="inviata">Inviate</option>
+      </select>
+      <label for="f-anno">Anno</label>
+      <select id="f-anno"></select>
+      <label for="f-da">Data documento da</label>
+      <input id="f-da" type="date">
+      <label for="f-a">a</label>
+      <input id="f-a" type="date">
+    </div>
+
+    <div class="legend">
+      <div class="legend-l">
+        <span class="sw"><i class="c-a"></i>A Invio</span>
+        <span class="sw"><i class="c-b"></i>B–G Protocollo (automatico)</span>
+        <span class="sw"><i class="c-k"></i>K–AE Compilati dall'operatore</span>
+        <span class="sw"><i class="c-s"></i>S separatore</span>
+        <span>* obbligatorio · † obbligatorio con causale «Richiesta rivendita ad altro cliente» o se la rivendita è compilata</span>
+      </div>
+      <div class="blocks" role="group" aria-label="Blocchi visibili">
+        <span class="lbl">Blocchi:</span>
+        <button type="button" class="tb sm" data-block="proto" aria-pressed="true">Protocollo A–G</button>
+        <button type="button" class="tb sm" data-block="riv" aria-pressed="true">Rivendita T–AA</button>
+        <button type="button" class="tb sm" data-block="note" aria-pressed="true">Note e DDT AC–AE</button>
+        <button type="button" class="tb sm" id="btn-dens" aria-pressed="false" title="Righe più basse, per schermi piccoli">Compatta</button>
+      </div>
+    </div>
+
+    <div class="gridwrap" id="gridwrap">
+      <table class="t" id="grid">
+        <thead>
+          <tr>
+            <th scope="col" class="stk s0">#</th>
+            <th scope="col" class="stk s1">Stato</th>
+            <th scope="col" class="b-proto h-a w44"><span class="L">A</span>Invio Effettuato</th>
+            <th scope="col" class="b-proto h-b w76"><span class="L">B</span>Data invio FILENI</th>
+            <th scope="col" class="b-proto h-b w50"><span class="L">C</span>Invio prog.</th>
+            <th scope="col" class="b-proto h-b w44"><span class="L">E</span>Sett.</th>
+            <th scope="col" class="b-proto h-b w44"><span class="L">F</span>MESE</th>
+            <th scope="col" class="b-proto h-b w50"><span class="L">G</span>Agente</th>
+            <th scope="col" class="w80"><span class="L">K</span>Codice Cliente *</th>
+            <th scope="col" class="w190"><span class="L">L</span>Denominazione Cliente *</th>
+            <th scope="col" class="w88"><span class="L">M</span>Documento *</th>
+            <th scope="col" class="w132"><span class="L">N</span>Data *</th>
+            <th scope="col" class="w270"><span class="L">O</span>Causale *</th>
+            <th scope="col" class="w124"><span class="L">P</span>Descrizione Prodotto *</th>
+            <th scope="col" class="w62"><span class="L">Q</span>U.M. *</th>
+            <th scope="col" class="w84"><span class="L">Q</span>Q.ta *</th>
+            <th scope="col" class="w48 h-small"><span class="L">R</span>Allegato PTF</th>
+            <th scope="col" class="sep" aria-label="Separatore"></th>
+            <th scope="col" class="b-riv w80" title="Obbligatorio con la causale «Richiesta rivendita ad altro cliente»"><span class="L">T</span>Codice Cliente †</th>
+            <th scope="col" class="b-riv w180" title="Obbligatorio con la causale «Richiesta rivendita ad altro cliente»"><span class="L">U</span>Denominazione Cliente †</th>
+            <th scope="col" class="b-riv w104 h-plain"><span class="L">V</span>Documento</th>
+            <th scope="col" class="b-riv w132"><span class="L">W</span>Data</th>
+            <th scope="col" class="b-riv w62"><span class="L">X</span>U.M. †</th>
+            <th scope="col" class="b-riv w84"><span class="L">X</span>Quantità †</th>
+            <th scope="col" class="b-riv w76"><span class="L">Y</span>Prezzo € †</th>
+            <th scope="col" class="b-riv w70"><span class="L">Z</span>Sconto %</th>
+            <th scope="col" class="b-riv w48 h-small"><span class="L">AA</span>allegati</th>
+            <th scope="col" class="b-note w170 h-note"><span class="L">AC</span>Altre note</th>
+            <th scope="col" class="b-note w110 h-camb"><span class="L">AD</span>N° DDT RIVENDITA</th>
+            <th scope="col" class="b-note w120 h-camb b"><span class="L">AE</span>COPIA DDT RIVENDITA FIRMATO</th>
+          </tr>
+        </thead>
+        <tbody id="grid-body"></tbody>
+      </table>
+    </div>
+
+    <div id="msg" class="msg" role="status" aria-live="polite">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v5M12 16.5v.5"></path></svg>
+      <span id="msg-text"></span>
+    </div>
+
+    <div class="panels">
+      <section class="card det" aria-labelledby="det-h">
+        <div class="det-h">
+          <h2 id="det-h">Nessuna riga selezionata</h2>
+          <span id="det-chip" class="chip" hidden></span>
+        </div>
+        <p id="det-meta" class="meta">Clicca una cella della griglia.</p>
+        <div id="det-note" class="adm-note" hidden><strong>Nota dell'amministratore:</strong> <span id="det-note-text"></span></div>
+        <ul id="det-errs" class="errs" hidden></ul>
+        <p id="det-ok" class="okline" hidden></p>
+      </section>
+      <section class="card kbd-card" aria-labelledby="kb-h">
+        <h2 id="kb-h">Tastiera</h2>
+        <div class="kbd">
+          <span><kbd class="kb">Shift</kbd> + <kbd class="kb">Ins</kbd></span><span>Copia nella cella il valore della stessa colonna dalla riga sopra</span>
+          <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">'</kbd></span><span>Come Shift+Ins (scorciatoia di Excel, alternativa)</span>
+          <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">Shift</kbd> + <kbd class="kb">Ins</kbd></span><span>Copia tutta la riga sopra (righe dello stesso cliente)</span>
+          <span><kbd class="kb">Invio</kbd> / <kbd class="kb">↓</kbd> <kbd class="kb">↑</kbd></span><span>Riga sotto / sopra, stessa colonna; in fondo apre una riga nuova</span>
+          <span><kbd class="kb">Tab</kbd></span><span>Campo successivo (Shift+Tab: precedente)</span>
+          <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">S</kbd></span><span>Salva la riga corrente</span>
+          <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">V</kbd></span><span>Incolla (nella griglia Shift+Ins non incolla)</span>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ---------------------------------------------------------- ADMIN (provvisorio) -->
+  <main id="page-admin" class="page" hidden></main>
+
+  <footer class="foot" id="grid-foot">
+    <div><span class="tab">Registro Protocollo</span></div>
+    <div class="counts">
+      <span>Righe: <strong id="c-tot">0</strong></span>
+      <span>Da validare: <strong id="c-val" class="n-val">0</strong></span>
+      <span>Da correggere: <strong id="c-cor" class="n-cor">0</strong></span>
+      <span>Incomplete: <strong id="c-inc" class="n-inc">0</strong></span>
+    </div>
+  </footer>
+</div>
+
+</body>
+</html>
