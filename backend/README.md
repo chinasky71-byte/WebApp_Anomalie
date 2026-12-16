@@ -91,13 +91,13 @@ deve coincidere con l'host.
 
 | Metodo | Percorso | Funzione |
 |---|---|---|
-| GET/PUT | `/api/admin/settings/smtp` | server, porta, sicurezza (`starttls`/`ssl`/`none`), utente, mittente, destinatari `to`/`cc`, oggetto (`{prog}`, `{data}`, `{righe}`). La password non viene mai restituita (`password_set`); nel PUT `password` assente = invariata, `""` = cancellata |
+| GET/PUT | `/api/admin/settings/smtp` | server, porta, sicurezza (`starttls`/`ssl`/`none`; `none` con password solo verso localhost), utente, mittente, destinatari `to`/`cc`, oggetto (solo `{prog}`, `{data}`, `{righe}`). La password non viene mai restituita (`password_set`); nel PUT `password` assente = invariata, `""` = cancellata |
 | POST | `/api/admin/settings/smtp/test` | email di prova (`{to}` facoltativo) |
 | GET | `/api/admin/invii` | invii registrati + righe validate da inviare (`pending` con `row_version`), `next_prog`, `smtp_ready` |
 | GET | `/api/admin/invii/anteprima.pdf` | PDF delle righe validate non ancora inviate |
-| POST | `/api/admin/invii` | `{items: [{id, row_version}], prog?}`: numera gli allegati, genera il PDF, manda l'email e **solo se parte** segna le righe `inviata` (Invio prog., data, settimana ISO, mese) |
-| GET | `/api/admin/invii/{id}/pdf` | PDF di un invio |
-| POST | `/api/admin/invii/{id}/reinvia` | rimanda l'email di un invio («filtrando per Invio prog.») |
+| POST | `/api/admin/invii` | `{items: [{id, row_version}], prog?}`: prenota l'invio (righe subito `inviata`, quindi bloccate), numera gli allegati, genera e salva il PDF, manda l'email; **se l'email non parte la prenotazione si annulla** e le righe tornano `validata`. Esito `inviato`, `inviato_parziale` (alcuni destinatari rifiutati) o `in_corso` (interrotto durante l'email: esito incerto) |
+| GET | `/api/admin/invii/{id}/pdf` | il PDF esattamente come è stato inviato |
+| POST | `/api/admin/invii/{id}/reinvia` | rimanda l'email di un invio («filtrando per Invio prog.») con lo stesso PDF |
 | GET | `/api/admin/export.xlsx` | foglio «Registro Protocollo»; filtri `anno`, `invio_prog`, `stato=inviate\|tutte` |
 
 - **PDF** (fpdf2): A4 orizzontale, intestazioni a blocchi come il registro, note e DDT su una riga

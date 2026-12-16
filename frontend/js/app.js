@@ -177,7 +177,11 @@ async function route() {
     }
     if (other) {
       if (!adminMod) adminMod = await import('./admin.js');
-      await adminMod.open($('page-admin'), page, { me, onCausaliChanged: () => { causaliLoaded = false; } });
+      await adminMod.open($('page-admin'), page, {
+        me,
+        onCausaliChanged: () => { causaliLoaded = false; },
+        onUsersChanged: () => { operatorsLoaded = false; },
+      });
     } else if (page === 'mie' || page === 'validazione') {
       const adm = page === 'validazione';
       $('grid-title').textContent = adm ? 'Validazione anomalie' : 'Le mie anomalie';
@@ -229,12 +233,16 @@ async function loadOperators() {
   if (operatorsLoaded) return;
   const res = await get('/api/admin/users');
   const sel = $('f-op');
+  const keep = sel.value;
+  sel.length = 1;
   res.items.forEach(u => {
     const o = document.createElement('option');
     o.value = String(u.id);
     o.textContent = u.display_name + (u.active ? '' : ' (disattivato)');
     sel.appendChild(o);
   });
+  sel.value = keep;
+  if (sel.value !== keep) sel.value = '';
   operatorsLoaded = true;
 }
 (function initFilters() {

@@ -77,7 +77,7 @@ async function pageInvii() {
   const n = data.pending.length;
 
   // --- nuovo invio
-  const prog = h('input', { type: 'number', min: 1, max: 99999, value: data.next_prog, name: 'prog', inputmode: 'numeric' });
+  const prog = h('input', { type: 'number', min: 1, max: 999999, value: data.next_prog, name: 'prog', inputmode: 'numeric' });
   const sendBtn = h('button', { type: 'button', class: 'tb primary', disabled: !n || !data.smtp_ready }, 'Invia ora');
   const prevBtn = h('a', { class: 'tb', href: '#', role: 'button' }, 'Anteprima PDF');
   const setPrev = () => { prevBtn.href = '/api/admin/invii/anteprima.pdf?prog=' + encodeURIComponent(prog.value || data.next_prog); };
@@ -96,7 +96,8 @@ async function pageInvii() {
     try {
       const res = await post('/api/admin/invii', { items: data.pending, prog: p });
       reopen('invii');
-      setTimeout(() => flash('Invio prog. ' + res.prog + ' eseguito: ' + res.righe + ' righe inviate a ' + res.recipients.join(', ') + '.'), 50);
+      setTimeout(() => flash('Invio prog. ' + res.prog + ' eseguito: ' + res.righe + ' righe inviate a ' + res.recipients.join(', ') + '.'
+        + (res.rifiutati.length ? ' Attenzione: il server ha rifiutato ' + res.rifiutati.join(', ') + '.' : ''), res.rifiutati.length > 0), 50);
     } catch (err) {
       msg.show(errText(err));
       sendBtn.disabled = false;
@@ -122,7 +123,11 @@ async function pageInvii() {
     again.addEventListener('click', async () => {
       if (!confirm('Mandare di nuovo l\'email dell\'invio prog. ' + inv.prog + ' (' + inv.righe + ' righe)?')) return;
       again.disabled = true;
-      try { const r = await post('/api/admin/invii/' + inv.id + '/reinvia', {}); flash('Email dell\'invio prog. ' + inv.prog + ' mandata di nuovo a ' + r.to.join(', ') + '.'); }
+      try {
+        const r = await post('/api/admin/invii/' + inv.id + '/reinvia', {});
+        flash('Email dell\'invio prog. ' + inv.prog + ' mandata di nuovo a ' + r.to.join(', ') + '.'
+          + (r.rifiutati.length ? ' Rifiutati dal server: ' + r.rifiutati.join(', ') + '.' : ''), r.rifiutati.length > 0);
+      }
       catch (err) { flash(errText(err), true); }
       finally { again.disabled = false; }
     });
@@ -134,6 +139,7 @@ async function pageInvii() {
       h('td', { class: 'num', text: String(inv.righe) }),
       h('td', { text: inv.sent_by }),
       h('td', { text: inv.recipients.join(', ') }),
+      h('td', null, esito(inv)),
       h('td', null, h('div', { class: 'acts' },
         h('a', { class: 'tb sm', href: '/api/admin/invii/' + inv.id + '/pdf', target: '_blank', rel: 'noopener' }, 'PDF'),
         h('a', { class: 'tb sm', href: '/api/admin/export.xlsx?anno=' + inv.anno + '&invio_prog=' + inv.prog }, 'Excel'),
@@ -142,7 +148,7 @@ async function pageInvii() {
   const listCard = h('section', { class: 'card wide' },
     h('h2', { text: 'Invii effettuati' }),
     data.items.length ? h('div', { class: 'scrollx' }, h('table', { class: 'lt' },
-      h('thead', null, h('tr', null, ['Invio prog.', 'Data invio', 'Sett.', 'Mese', 'Righe', 'Inviato da', 'Destinatari', ''].map(t => h('th', { scope: 'col', text: t })))),
+      h('thead', null, h('tr', null, ['Invio prog.', 'Data invio', 'Sett.', 'Mese', 'Righe', 'Inviato da', 'Destinatari', 'Esito', ''].map(t => h('th', { scope: 'col', text: t })))),
       h('tbody', null, rows))) : h('p', { class: 'sub', text: 'Nessun invio ancora.' }));
 
   // --- export Excel
@@ -165,6 +171,13 @@ async function pageInvii() {
       h('p', { class: 'sub', text: 'Invio delle anomalie validate a FILENI con il PDF in allegato, nuovi invii e download del registro.' }))),
     flashBox,
     h('div', { class: 'adm-grid' }, newCard, xlCard, listCard));
+}
+
+function esito(inv) {
+  if (inv.esito === 'inviato') return h('span', { class: 'pill ok', text: 'Inviato' });
+  if (inv.esito === 'inviato_parziale') return h('span', { class: 'pill no', title: 'Rifiutati: ' + inv.rifiutati.join(', '), text: 'Rifiutati ' + inv.rifiutati.length });
+  if (inv.esito === 'in_corso') return h('span', { class: 'pill no', title: 'Invio interrotto (es. riavvio durante l\'email): verifica con FILENI se è arrivato', text: 'Esito incerto' });
+  return h('span', { class: 'pill', text: inv.esito });
 }
 
 function flash(text, isErr) {
@@ -215,10 +228,12 @@ function usersCard(items) {
     try {
       if (editing) {
         await put('/api/admin/users/' + editing.id, body);
+        if (ctx.onUsersChanged) ctx.onUsersChanged();
         reopenAdmin('Utente «' + body.display_name + '» aggiornato.');
       } else {
         body.password = fPass.value;
         await post('/api/admin/users', body);
+        if (ctx.onUsersChanged) ctx.onUsersChanged();
         reopenAdmin('Utente «' + body.username + '» creato. Password provvisoria da comunicare: ', fPass.value);
       }
     } catch (err) {

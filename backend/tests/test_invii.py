@@ -21,6 +21,8 @@ SMTP_OK = {
 class FakeSMTP:
     sent: list = []
     fail: Exception | None = None
+    refuse: dict = {}
+    during_send = None  # funzione chiamata mentre l'email "parte" (per simulare richieste concorrenti)
 
     def __init__(self, host, port, timeout=None, context=None):
         self.host, self.port = host, port
@@ -42,14 +44,24 @@ class FakeSMTP:
             raise FakeSMTP.fail
 
     def send_message(self, msg):
+        if FakeSMTP.during_send:
+            FakeSMTP.during_send()
         FakeSMTP.sent.append(msg)
-        return {}
+        return dict(FakeSMTP.refuse)
+
+    def quit(self):
+        pass
+
+    def close(self):
+        pass
 
 
 @pytest.fixture(autouse=True)
 def fake_smtp(monkeypatch):
     FakeSMTP.sent = []
     FakeSMTP.fail = None
+    FakeSMTP.refuse = {}
+    FakeSMTP.during_send = None
     monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
     monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
     return FakeSMTP
@@ -95,7 +107,8 @@ def test_smtp_password_mai_restituita(adm):
 
 @pytest.mark.parametrize("campo,valore", [
     ("to", ["non-una-email"]), ("from_addr", "x@"), ("host", "smtp.example.org\r\nRCPT"),
-    ("subject", "Invio {prog} {segreto}"), ("from_name", "Reg\r\nBcc: x@y.it"),
+    ("subject", "Invio {prog} {segreto}"), ("subject", "Invio {prog.real.x}"), ("subject", "{prog:>999999999}"),
+    ("from_name", "Reg\r\nBcc: x@y.it"),
 ])
 def test_smtp_valori_non_validi(adm, campo, valore):
     r = adm.put("/api/admin/settings/smtp", json=dict(SMTP_OK, **{campo: valore}))
@@ -120,7 +133,7 @@ def test_invio_completo(adm, op, app, fake_smtp):
     r = adm.post("/api/admin/invii", json={"items": lst["pending"]})
     assert r.status_code == 201, r.text
     inv = r.json()
-    assert inv["prog"] == 1 and inv["righe"] == 3 and inv["non_segnate"] == []
+    assert inv["prog"] == 1 and inv["righe"] == 3 and inv["esito"] == "inviato"
     today = date.today()
     assert inv["data_invio"] == today.isoformat()
     assert inv["settimana"] == today.isocalendar()[1] and inv["mese"] == today.month
@@ -220,3 +233,66 @@ def test_numerazione_allegati():
         {"id": 4, "o_codice_cliente": "3", "o_documento": "12", "r_codice_cliente": None, "r_denominazione": None},
     ]
     assert reports.numera_allegati(rows) == {1: (1, None), 2: (1, 2), 3: (3, 2), 4: (4, None)}
+
+
+def test_password_smtp_mai_in_chiaro(adm):
+    r = adm.put("/api/admin/settings/smtp", json=dict(SMTP_OK, security="none"))
+    assert r.status_code == 422 and "security" in r.json()["detail"]["errors"]
+    r = adm.put("/api/admin/settings/smtp", json=dict(SMTP_OK, security="none", host="localhost"))
+    assert r.status_code == 200
+
+
+def test_righe_bloccate_durante_l_email(adm, op, app, fake_smtp):
+    """Mentre l'email parte nessuno può modificare, rimandare in correzione o cancellare le righe."""
+    adm.put("/api/admin/settings/smtp", json=SMTP_OK)
+    rows = validated_rows(op, adm, app, n=1)
+    a = rows[0]
+    seen = {}
+
+    def concorrente():
+        cur = adm.get(f"/api/anomalie/{a['id']}").json()
+        seen["status"] = cur["status"]
+        seen["put"] = adm.put(f"/api/anomalie/{a['id']}", json=dict(riga(app, o_prod="CAMBIATO"),
+                                                                    row_version=cur["row_version"])).status_code
+        seen["corr"] = adm.post(f"/api/admin/anomalie/{a['id']}/request-correction",
+                                json={"note": "x", "row_version": cur["row_version"]}).status_code
+
+    fake_smtp.during_send = concorrente
+    r = adm.post("/api/admin/invii", json={"items": adm.get("/api/admin/invii").json()["pending"]})
+    assert r.status_code == 201 and r.json()["righe"] == 1
+    assert seen == {"status": "inviata", "put": 409, "corr": 409}
+    assert op.get(f"/api/anomalie/{a['id']}").json()["o_prod"] == "PRD 107481"
+
+
+def test_invio_fallito_ripristina_le_righe(adm, op, app, fake_smtp):
+    adm.put("/api/admin/settings/smtp", json=SMTP_OK)
+    rows = validated_rows(op, adm, app, n=2)
+    fake_smtp.fail = smtplib.SMTPServerDisconnected("giù")
+    pending = adm.get("/api/admin/invii").json()["pending"]
+    assert adm.post("/api/admin/invii", json={"items": pending}).status_code == 502
+    for a in rows:
+        cur = op.get(f"/api/anomalie/{a['id']}").json()
+        assert cur["status"] == "validata" and cur["invio_prog"] is None and cur["o_allegato_n"] is None
+    # si può riprovare con le versioni aggiornate, e il numero 1 è ancora libero
+    fake_smtp.fail = None
+    r = adm.post("/api/admin/invii", json={"items": adm.get("/api/admin/invii").json()["pending"]})
+    assert r.status_code == 201 and r.json()["prog"] == 1
+
+
+def test_consegna_parziale_registrata(adm, op, app, fake_smtp):
+    adm.put("/api/admin/settings/smtp", json=SMTP_OK)
+    validated_rows(op, adm, app, n=1)
+    fake_smtp.refuse = {"copia@example.org": (550, b"no")}
+    r = adm.post("/api/admin/invii", json={"items": adm.get("/api/admin/invii").json()["pending"]})
+    assert r.status_code == 201
+    assert r.json()["esito"] == "inviato_parziale" and r.json()["rifiutati"] == ["copia@example.org"]
+
+
+def test_pdf_salvato_resta_identico(adm, op, app):
+    adm.put("/api/admin/settings/smtp", json=SMTP_OK)
+    validated_rows(op, adm, app, n=1)
+    inv = adm.post("/api/admin/invii", json={"items": adm.get("/api/admin/invii").json()["pending"]}).json()
+    pdf1 = adm.get(f"/api/admin/invii/{inv['id']}/pdf").content
+    cid = causale_id(app, "Reso/Distruzione (merce non idonea)")
+    assert adm.put(f"/api/admin/causali/{cid}", json={"label": "Distruzione merce non idonea"}).status_code == 200
+    assert adm.get(f"/api/admin/invii/{inv['id']}/pdf").content == pdf1

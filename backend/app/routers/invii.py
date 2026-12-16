@@ -85,10 +85,6 @@ def put_smtp(body: SmtpIn, request: Request, admin: CurrentUser = Depends(requir
         cfg.subject = body.subject.strip() or SmtpIn.model_fields["subject"].default
         cfg.timeout = body.timeout
         errors = mailer.check_config(cfg)
-        try:
-            cfg.subject.format(prog=1, data="01/01/2026", righe=1)
-        except (KeyError, IndexError, ValueError):
-            errors["subject"] = "Oggetto: usa solo {prog}, {data} e {righe} tra graffe"
         if errors:
             raise HTTPException(422, detail={"message": "Impostazioni non salvate: controlla i campi evidenziati",
                                              "errors": errors})
@@ -114,9 +110,11 @@ def test_smtp(body: SmtpTestIn, request: Request, admin: CurrentUser = Depends(r
         to=to,
     )
     try:
-        mailer.send(cfg, msg)
+        refused = mailer.send(cfg, msg)
     except mailer.MailError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
+    if refused:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="Email partita, ma il server ha rifiutato: " + ", ".join(refused))
     with db.tx() as conn:
         audit.log(conn, "smtp_prova", user_id=admin.id, username=admin.username, entity="settings",
                   after={"to": to or cfg.to}, ip=client_ip(request))
@@ -135,7 +133,7 @@ class InvioItem(BaseModel):
 class InvioIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     items: list[InvioItem] = Field(min_length=1, max_length=2000)
-    prog: Optional[int] = Field(None, ge=1, le=99999)
+    prog: Optional[int] = Field(None, ge=1, le=999999)
 
 
 def _rows(conn: Connection, where: str, args: list[Any]) -> list[dict[str, Any]]:
@@ -152,14 +150,14 @@ def _invio_out(r) -> dict[str, Any]:
         "id": r["id"], "anno": r["anno"], "prog": r["prog"], "data_invio": r["data_invio"],
         "settimana": r["settimana"], "mese": r["mese"], "sent_by": r["sent_by_name"],
         "recipients": json.loads(r["recipients"]), "esito": r["esito"], "created_at": r["created_at"],
-        "righe": r["righe"],
+        "righe": r["righe"], "rifiutati": json.loads(r["rifiutati"]) if r["rifiutati"] else [],
     }
 
 
 def _email_for(cfg: mailer.SmtpConfig, info: reports.InvioInfo, rows: list[dict[str, Any]], pdf: bytes,
                reinvio: bool = False):
     data = reports.fmt_date(info.data_invio)
-    subject = cfg.subject.format(prog=info.prog, data=data, righe=len(rows))
+    subject = mailer.render_subject(cfg.subject, prog=info.prog, data=data, righe=len(rows))
     if reinvio:
         subject += " (nuovo invio)"
     intro = (f"In allegato il registro anomalie, invio n. {info.prog} del {data} "
@@ -196,12 +194,7 @@ def list_invii(anno: Optional[int] = Query(None, ge=2000, le=2100), db=Depends(g
     today = date.today()
     with db.read() as conn:
         where, args = ("WHERE i.anno = ?", [anno]) if anno else ("", [])
-        rows = conn.execute(
-            "SELECT i.*, u.display_name AS sent_by_name,"
-            " (SELECT count(*) FROM anomalie a WHERE a.invio_id = i.id AND a.deleted_at IS NULL) AS righe"
-            f" FROM invii i JOIN users u ON u.id = i.sent_by {where} ORDER BY i.anno DESC, i.prog DESC",
-            args,
-        ).fetchall()
+        rows = conn.execute(_INVIO_SELECT + f" {where} ORDER BY i.anno DESC, i.prog DESC", args).fetchall()
         pending = _rows(conn, "a.status = 'validata'", [])
         cfg = mailer.load_config(conn)
         return {
@@ -215,7 +208,7 @@ def list_invii(anno: Optional[int] = Query(None, ge=2000, le=2100), db=Depends(g
 
 
 @router.get("/invii/anteprima.pdf")
-def anteprima_pdf(prog: Optional[int] = Query(None, ge=1, le=99999), db=Depends(get_db)):
+def anteprima_pdf(prog: Optional[int] = Query(None, ge=1, le=999999), db=Depends(get_db)):
     today = date.today()
     with db.read() as conn:
         rows = _rows(conn, "a.status = 'validata'", [])
@@ -229,8 +222,22 @@ def anteprima_pdf(prog: Optional[int] = Query(None, ge=1, le=99999), db=Depends(
                              "Cache-Control": "no-store", "Content-Security-Policy": PDF_CSP})
 
 
+_INVIO_SELECT = ("SELECT i.id, i.anno, i.prog, i.data_invio, i.settimana, i.mese, i.recipients, i.esito, i.created_at,"
+                 " i.rifiutati, u.display_name AS sent_by_name,"
+                 " (SELECT count(*) FROM anomalie a WHERE a.invio_id = i.id AND a.deleted_at IS NULL) AS righe"
+                 " FROM invii i JOIN users u ON u.id = i.sent_by")
+
+
 @router.post("/invii", status_code=status.HTTP_201_CREATED)
 def create_invio(body: InvioIn, request: Request, admin: CurrentUser = Depends(require_admin), db=Depends(get_db)):
+    """Invio in tre passi, senza tenere il lock del database durante l'email:
+
+    1. prenotazione (transazione): controlla le versioni delle righe, registra l'invio «in_corso»
+       e segna le righe «inviata» (da qui nessuno può più modificarle, correggerle o cancellarle);
+    2. email con il PDF;
+    3. esito: «inviato»; se l'email non è partita la prenotazione viene annullata e le righe
+       tornano «validata».
+    """
     ids = [it.id for it in body.items]
     if len(set(ids)) != len(ids):
         raise HTTPException(422, detail="Righe duplicate nella richiesta")
@@ -238,21 +245,28 @@ def create_invio(body: InvioIn, request: Request, admin: CurrentUser = Depends(r
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Un invio è già in corso: attendi che finisca")
     try:
         today = date.today()
-        # 1) controlli e preparazione (lock del database breve)
+        versions = {it.id: it.row_version for it in body.items}
         with db.read() as conn:
             cfg = mailer.load_config(conn)
+        if not cfg.ready:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail="Configura prima server SMTP, mittente e destinatari (Amministrazione › Email)")
+
+        # 1) prenotazione
+        now = utcnow()
+        with db.tx() as conn:
             ph = ",".join("?" * len(ids))
             rows = _rows(conn, f"a.id IN ({ph})", ids)
             found = {r["id"]: r for r in rows}
             problems = {}
-            for it in body.items:
-                r = found.get(it.id)
+            for rid in ids:
+                r = found.get(rid)
                 if r is None:
-                    problems[it.id] = "non trovata"
+                    problems[rid] = "non trovata"
                 elif r["status"] != "validata":
-                    problems[it.id] = f"stato {r['status']}"
-                elif r["row_version"] != it.row_version:
-                    problems[it.id] = "modificata nel frattempo"
+                    problems[rid] = f"stato {r['status']}"
+                elif r["row_version"] != versions[rid]:
+                    problems[rid] = "modificata nel frattempo"
             if problems:
                 raise HTTPException(status.HTTP_409_CONFLICT, detail={
                     "message": "Invio non eseguito: alcune righe sono cambiate. Ricarica l'elenco e riprova.",
@@ -262,57 +276,54 @@ def create_invio(body: InvioIn, request: Request, admin: CurrentUser = Depends(r
             if conn.execute("SELECT 1 FROM invii WHERE anno = ? AND prog = ?", (today.year, prog)).fetchone():
                 raise HTTPException(status.HTTP_409_CONFLICT,
                                     detail=f"Invio prog. {prog} del {today.year} esiste già: scegli un altro numero")
-        if not cfg.ready:
-            raise HTTPException(status.HTTP_409_CONFLICT,
-                                detail="Configura prima server SMTP, mittente e destinatari (Amministrazione › Email)")
-        info = reports.invio_info(prog, today)
-        nums = reports.numera_allegati(rows)
-        for r in rows:
-            r["o_allegato_n"], r["r_allegati_n"] = nums[r["id"]]
-        pdf = reports.build_pdf(info, rows)
-        msg = _email_for(cfg, info, rows, pdf)
+            info = reports.invio_info(prog, today)
+            nums = reports.numera_allegati(rows)
+            for r in rows:
+                r["o_allegato_n"], r["r_allegati_n"] = nums[r["id"]]
+            pdf = reports.build_pdf(info, rows)
+            msg = _email_for(cfg, info, rows, pdf)
+            cur = conn.execute(
+                "INSERT INTO invii (anno, prog, data_invio, settimana, mese, sent_by, recipients,"
+                " smtp_message_id, esito, created_at, pdf) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_corso', ?, ?)",
+                (info.anno, info.prog, info.data_invio, info.settimana, info.mese, admin.id,
+                 json.dumps(cfg.to + cfg.cc), msg["Message-ID"], now, pdf),
+            )
+            invio_id = cur.lastrowid
+            for r in rows:
+                o_n, r_n = nums[r["id"]]
+                conn.execute(
+                    "UPDATE anomalie SET status = 'inviata', invio_id = ?, o_allegato_n = ?, r_allegati_n = ?,"
+                    " correction_note = NULL, updated_by = ?, updated_at = ?, row_version = row_version + 1"
+                    " WHERE id = ?",
+                    (invio_id, o_n, r_n, admin.id, now, r["id"]),
+                )
 
         # 2) email, fuori dal lock del database
         try:
-            mailer.send(cfg, msg)
+            refused = mailer.send(cfg, msg)
         except mailer.MailError as exc:
+            # 3a) annullamento della prenotazione
             with db.tx() as conn:
+                conn.execute(
+                    "UPDATE anomalie SET status = 'validata', invio_id = NULL, o_allegato_n = NULL,"
+                    " r_allegati_n = NULL, updated_by = ?, updated_at = ?, row_version = row_version + 1"
+                    " WHERE invio_id = ?", (admin.id, utcnow(), invio_id))
+                conn.execute("DELETE FROM invii WHERE id = ?", (invio_id,))
                 audit.log(conn, "invio_fallito", user_id=admin.id, username=admin.username, entity="invii",
-                          after={"prog": prog, "righe": len(rows), "errore": str(exc)}, ip=client_ip(request))
+                          after={"prog": prog, "righe": ids, "errore": str(exc)}, ip=client_ip(request))
             raise HTTPException(status.HTTP_502_BAD_GATEWAY,
                                 detail=f"Email non inviata, nessuna riga segnata come inviata. {exc}") from None
 
-        # 3) registrazione
-        now = utcnow()
+        # 3b) esito
         with db.tx() as conn:
-            cur = conn.execute(
-                "INSERT INTO invii (anno, prog, data_invio, settimana, mese, sent_by, recipients,"
-                " smtp_message_id, esito, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'inviato', ?)",
-                (info.anno, info.prog, info.data_invio, info.settimana, info.mese, admin.id,
-                 json.dumps(cfg.to + cfg.cc), msg["Message-ID"], now),
-            )
-            invio_id = cur.lastrowid
-            skipped = []
-            for r in rows:
-                o_n, r_n = nums[r["id"]]
-                c = conn.execute(
-                    "UPDATE anomalie SET status = 'inviata', invio_id = ?, o_allegato_n = ?, r_allegati_n = ?,"
-                    " correction_note = NULL, updated_by = ?, updated_at = ?, row_version = row_version + 1"
-                    " WHERE id = ? AND status = 'validata' AND deleted_at IS NULL",
-                    (invio_id, o_n, r_n, admin.id, now, r["id"]),
-                )
-                if c.rowcount != 1:
-                    skipped.append(r["id"])
+            conn.execute("UPDATE invii SET esito = ?, rifiutati = ? WHERE id = ?",
+                         ("inviato_parziale" if refused else "inviato", json.dumps(refused) if refused else None,
+                          invio_id))
             audit.log(conn, "invio_eseguito", user_id=admin.id, username=admin.username, entity="invii",
-                      entity_id=invio_id, after={"prog": prog, "righe": [r["id"] for r in rows],
-                                                 "destinatari": cfg.to + cfg.cc, "non_segnate": skipped},
-                      ip=client_ip(request))
-            out = conn.execute(
-                "SELECT i.*, u.display_name AS sent_by_name, (SELECT count(*) FROM anomalie a WHERE a.invio_id = i.id)"
-                " AS righe FROM invii i JOIN users u ON u.id = i.sent_by WHERE i.id = ?", (invio_id,)).fetchone()
-        res = _invio_out(out)
-        res["non_segnate"] = skipped
-        return res
+                      entity_id=invio_id, after={"prog": prog, "righe": ids, "destinatari": cfg.to + cfg.cc,
+                                                 "rifiutati": refused}, ip=client_ip(request))
+            out = conn.execute(_INVIO_SELECT + " WHERE i.id = ?", (invio_id,)).fetchone()
+        return _invio_out(out)
     finally:
         _send_lock.release()
 
@@ -326,11 +337,16 @@ def _load_invio(conn: Connection, invio_id: int):
     return inv, info, _rows(conn, "a.invio_id = ?", [invio_id])
 
 
+def _sent_pdf(inv, info, rows) -> bytes:
+    """Il PDF così come è stato inviato; per invii più vecchi della colonna, ricostruito."""
+    return bytes(inv["pdf"]) if inv["pdf"] else reports.build_pdf(info, rows)
+
+
 @router.get("/invii/{invio_id}/pdf")
 def invio_pdf(invio_id: int, db=Depends(get_db)):
     with db.read() as conn:
-        _, info, rows = _load_invio(conn, invio_id)
-    pdf = reports.build_pdf(info, rows)
+        inv, info, rows = _load_invio(conn, invio_id)
+    pdf = _sent_pdf(inv, info, rows)
     return Response(pdf, media_type="application/pdf", headers={
         "Content-Disposition": f'inline; filename="registro-anomalie-invio-{info.anno}-{info.prog:03d}.pdf"',
         "Cache-Control": "no-store", "Content-Security-Policy": PDF_CSP})
@@ -344,20 +360,21 @@ def reinvia(invio_id: int, request: Request, admin: CurrentUser = Depends(requir
     try:
         with db.read() as conn:
             cfg = mailer.load_config(conn)
-            _, info, rows = _load_invio(conn, invio_id)
+            inv, info, rows = _load_invio(conn, invio_id)
         if not rows:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="Questo invio non ha righe")
-        pdf = reports.build_pdf(info, rows)
-        msg = _email_for(cfg, info, rows, pdf, reinvio=True)
+        if inv["esito"] == "in_corso":
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="Questo invio è ancora in corso")
+        msg = _email_for(cfg, info, rows, _sent_pdf(inv, info, rows), reinvio=True)
         try:
-            mailer.send(cfg, msg)
+            refused = mailer.send(cfg, msg)
         except mailer.MailError as exc:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from None
         with db.tx() as conn:
             audit.log(conn, "invio_ripetuto", user_id=admin.id, username=admin.username, entity="invii",
                       entity_id=invio_id, after={"prog": info.prog, "destinatari": cfg.to + cfg.cc},
                       ip=client_ip(request))
-        return {"ok": True, "to": cfg.to + cfg.cc}
+        return {"ok": True, "to": cfg.to + cfg.cc, "rifiutati": refused}
     finally:
         _send_lock.release()
 

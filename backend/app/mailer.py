@@ -15,6 +15,20 @@ from .db import Connection, utcnow
 SETTINGS_KEY = "smtp"
 _EMAIL = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 _HOST = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
+_PLACEHOLDER = re.compile(r"\{(prog|data|righe)\}")
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def render_subject(template: str, **values: Any) -> str:
+    """Sostituisce solo {prog}, {data} e {righe} (niente str.format: nessun accesso ad attributi)."""
+    return _PLACEHOLDER.sub(lambda m: str(values[m.group(1)]), template)
+
+
+def subject_error(template: str) -> str | None:
+    rest = _PLACEHOLDER.sub("", template)
+    if "{" in rest or "}" in rest:
+        return "Oggetto: usa solo {prog}, {data} e {righe} tra graffe"
+    return None
 
 
 class MailError(RuntimeError):
@@ -92,6 +106,11 @@ def check_config(cfg: SmtpConfig) -> dict[str, str]:
             e[k] = "Contiene caratteri non ammessi"
     if not 5 <= int(cfg.timeout) <= 120:
         e["timeout"] = "Timeout tra 5 e 120 secondi"
+    err = subject_error(cfg.subject)
+    if err:
+        e["subject"] = err
+    if cfg.security == "none" and cfg.username and cfg.host.lower() not in LOCAL_HOSTS:
+        e["security"] = "Con utente e password serve STARTTLS o SSL: senza, la password viaggerebbe in chiaro"
     return e
 
 
@@ -114,33 +133,47 @@ def build_message(cfg: SmtpConfig, subject: str, text: str, html: str | None = N
     return msg
 
 
-def send(cfg: SmtpConfig, msg: EmailMessage) -> None:
-    """Invia il messaggio. Solleva MailError con un messaggio comprensibile."""
+def send(cfg: SmtpConfig, msg: EmailMessage) -> list[str]:
+    """Invia il messaggio e restituisce gli eventuali destinatari rifiutati (consegna parziale).
+
+    Solleva MailError solo se il messaggio non è stato consegnato al server: un errore dopo la
+    consegna (es. alla chiusura della connessione) non deve far credere che l'email non sia partita.
+    """
     if not cfg.ready:
         raise MailError("Configura prima server SMTP, mittente e destinatari (Amministrazione › Email)")
     ctx = ssl.create_default_context()
+    refused: dict = {}
+    delivered = False
     try:
         if cfg.security == "ssl":
             server = smtplib.SMTP_SSL(cfg.host, int(cfg.port), timeout=cfg.timeout, context=ctx)
         else:
             server = smtplib.SMTP(cfg.host, int(cfg.port), timeout=cfg.timeout)
-        with server:
+        try:
             server.ehlo()
             if cfg.security == "starttls":
                 server.starttls(context=ctx)
                 server.ehlo()
             if cfg.username:
                 server.login(cfg.username, cfg.password)
-            refused = server.send_message(msg)
-            if refused:
-                raise MailError("Destinatari rifiutati dal server: " + ", ".join(refused))
-    except MailError:
-        raise
+            refused = server.send_message(msg) or {}
+            delivered = True
+        finally:
+            try:
+                server.quit()
+            except Exception:  # noqa: BLE001 - la chiusura non cambia l'esito
+                try:
+                    server.close()
+                except Exception:  # noqa: BLE001
+                    pass
     except smtplib.SMTPAuthenticationError:
         raise MailError("Il server SMTP ha rifiutato nome utente o password") from None
     except smtplib.SMTPRecipientsRefused as exc:
-        raise MailError("Destinatari rifiutati dal server: " + ", ".join(exc.recipients)) from None
+        raise MailError("Tutti i destinatari sono stati rifiutati dal server: " + ", ".join(exc.recipients)) from None
     except smtplib.SMTPNotSupportedError:
         raise MailError("Il server non supporta STARTTLS: prova la sicurezza «ssl» o un'altra porta") from None
     except (smtplib.SMTPException, OSError, ssl.SSLError) as exc:
+        if delivered:
+            return list(refused)
         raise MailError(f"Invio non riuscito: {exc.__class__.__name__}: {exc}") from None
+    return list(refused)
