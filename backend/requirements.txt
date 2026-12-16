@@ -1,0 +1,7 @@
+# Backend Registro Anomalie - Python 3.11 (Raspberry Pi OS 64 bit, Bookworm)
+fastapi>=0.115,<1.0
+uvicorn>=0.30,<1.0
+pydantic>=2.7,<3.0
+argon2-cffi>=23.1,<26
+# SQLCipher 4 (AES-256): wheel precompilati per x86_64 e aarch64 (manylinux_2_28)
+sqlcipher3==0.6.5
