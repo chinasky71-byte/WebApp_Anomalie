@@ -51,7 +51,7 @@ async function enter(res) {
   if (me.must_change_password) { openPassword(false); return; }
   $('who-ini').textContent = initials(me.display_name);
   $('who-name').textContent = me.display_name;
-  $('nav-admin').hidden = me.role !== 'admin';
+  document.querySelectorAll('.adm-only').forEach(el => { el.hidden = me.role !== 'admin'; });
   show('view-app');
   if (grid && prevUser === me.id) {
     // Nuovo accesso dopo una sessione scaduta: la griglia (con le righe non salvate) resta com'è
@@ -145,7 +145,7 @@ async function logout() {
 function currentPage() {
   const h = location.hash.replace('#', '');
   if (h === 'mie') return 'mie';
-  if (h === 'admin' && me && me.role === 'admin') return 'admin';
+  if (me && me.role === 'admin' && ['validazione', 'invii', 'admin'].includes(h)) return h;
   return 'inserimento';
 }
 
@@ -166,27 +166,36 @@ async function route() {
     document.querySelectorAll('[data-nav]').forEach(a => {
       if (a.dataset.nav === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
-    $('page-grid').hidden = page === 'admin';
-    $('page-admin').hidden = page !== 'admin';
-    $('grid-foot').hidden = page === 'admin';
+    const other = page === 'invii' || page === 'admin';
+    $('page-grid').hidden = other;
+    $('page-admin').hidden = !other;
+    $('grid-foot').hidden = other;
     if (!causaliLoaded) {
       const c = await get('/api/causali');
       grid.setCausali(c.items);
       causaliLoaded = true;
     }
-    if (page === 'admin') {
+    if (other) {
       if (!adminMod) adminMod = await import('./admin.js');
-      await adminMod.open($('page-admin'), me);
-    } else if (page === 'mie') {
-      $('grid-title').textContent = 'Le mie anomalie';
-      $('grid-sub').textContent = 'Tutte le righe che hai inserito. Le righe da correggere o da validare si possono ancora modificare.';
+      await adminMod.open($('page-admin'), page, { me, onCausaliChanged: () => { causaliLoaded = false; } });
+    } else if (page === 'mie' || page === 'validazione') {
+      const adm = page === 'validazione';
+      $('grid-title').textContent = adm ? 'Validazione anomalie' : 'Le mie anomalie';
+      $('grid-sub').textContent = adm
+        ? 'Righe di tutti gli operatori. Puoi correggerle (Ctrl+S salva), validarle o rimandarle all\'operatore con una nota.'
+        : 'Tutte le righe che hai inserito. Le righe da correggere o da validare si possono ancora modificare.';
       $('grid-tools').hidden = true;
+      $('adm-tools').hidden = !adm;
       $('grid-filters').hidden = false;
-      await grid.load('mie', readFilters());
+      document.querySelectorAll('.adm-f').forEach(el => { el.hidden = !adm; });
+      if (adm) await loadOperators();
+      setStatusDefault(adm);
+      await grid.load(adm ? 'admin' : 'mie', readFilters());
     } else {
       $('grid-title').textContent = 'Inserimento anomalie';
       $('grid-sub').textContent = 'Registro Protocollo · ogni riga completa si salva da sola quando passi alla riga successiva e va all\'amministratore per la validazione.';
       $('grid-tools').hidden = false;
+      $('adm-tools').hidden = true;
       $('grid-filters').hidden = true;
       await grid.load('ins');
     }
@@ -202,7 +211,31 @@ async function route() {
 }
 
 function readFilters() {
-  return { status: $('f-status').value, anno: $('f-anno').value, da: $('f-da').value, a: $('f-a').value };
+  return { status: $('f-status').value, op: $('f-op').value, anno: $('f-anno').value, da: $('f-da').value, a: $('f-a').value };
+}
+
+// Lo stato proposto cambia tra «Le mie anomalie» (tutte) e «Validazione» (da validare)
+let statusMode = null;
+function setStatusDefault(adm) {
+  const mode = adm ? 'adm' : 'mie';
+  if (statusMode === mode) return;
+  statusMode = mode;
+  $('f-status').value = adm ? 'da_validare' : '';
+  $('f-anno').value = adm ? '' : String(new Date().getFullYear());
+}
+
+let operatorsLoaded = false;
+async function loadOperators() {
+  if (operatorsLoaded) return;
+  const res = await get('/api/admin/users');
+  const sel = $('f-op');
+  res.items.forEach(u => {
+    const o = document.createElement('option');
+    o.value = String(u.id);
+    o.textContent = u.display_name + (u.active ? '' : ' (disattivato)');
+    sel.appendChild(o);
+  });
+  operatorsLoaded = true;
 }
 (function initFilters() {
   const sel = $('f-anno');
@@ -212,11 +245,15 @@ function readFilters() {
     const o = document.createElement('option'); o.value = String(k); o.textContent = String(k); sel.appendChild(o);
   }
   sel.value = String(y);
-  ['f-status', 'f-anno', 'f-da', 'f-a'].forEach(id => $(id).addEventListener('change', () => {
-    if (!grid || currentPage() !== 'mie') return;
-    if (grid.hasUnsaved() && !confirm('Ci sono modifiche non salvate: cambiando filtro andranno perse. Continuare?')) return;
-    grid.load('mie', readFilters()).catch(err => grid.setMsg('Caricamento non riuscito: ' + err.message, 'err'));
-  }));
+  const reload = () => {
+    const page = currentPage();
+    if (!grid || (page !== 'mie' && page !== 'validazione')) return;
+    if (grid.hasUnsaved() && !confirm('Ci sono modifiche non salvate: ricaricando andranno perse. Continuare?')) return;
+    grid.load(page === 'validazione' ? 'admin' : 'mie', readFilters())
+      .catch(err => { if (err.status !== 401) grid.setMsg('Caricamento non riuscito: ' + err.message, 'err'); });
+  };
+  ['f-status', 'f-op', 'f-anno', 'f-da', 'f-a'].forEach(id => $(id).addEventListener('change', reload));
+  $('btn-reload').addEventListener('click', reload);
 })();
 
 window.addEventListener('hashchange', route);

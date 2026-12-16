@@ -10,7 +10,7 @@ js/api.js       fetch verso /api con cookie di sessione e header X-CSRF-Token
 js/rules.js     regole di validazione della riga (copia di quelle del server, stessi messaggi)
 js/grid.js      griglia stile Excel: tastiera, salvataggio della riga completa, stati, errori per campo
 js/app.js       avvio, accesso, cambio password obbligatorio, navigazione (#inserimento, #mie, #admin)
-js/admin.js     pannello amministratore
+js/admin.js     pagine dell'amministratore: invii ed export, utenti, causali, email
 fonts/          Inter e Carlito (latin, woff2), licenza SIL OFL 1.1: nessuna richiesta a server esterni
 ```
 
@@ -30,3 +30,15 @@ fonts/          Inter e Carlito (latin, woff2), licenza SIL OFL 1.1: nessuna ric
   (ricordati nel browser).
 - «Inserimento» mostra le righe aperte e quelle validate/inviate degli ultimi 30 giorni (data documento);
   «Le mie anomalie» tutte le proprie righe con filtri per stato, anno e data.
+
+## Pagine dell'amministratore
+
+- **Validazione** (`#validazione`): la stessa griglia con le righe di tutti gli operatori (filtri per
+  stato, operatore, anno, date). L'amministratore può correggere le righe non ancora inviate
+  (Ctrl+S), validarle una per una o tutte quelle mostrate, o rimandarle all'operatore con una nota.
+- **Invii ed export** (`#invii`): righe validate da inviare, anteprima del PDF, «Invia ora» con
+  Invio prog. proposto (modificabile), elenco degli invii con PDF, Excel e «Invia di nuovo»,
+  export Excel dell'anno.
+- **Amministrazione** (`#admin`): utenti (creazione con password provvisoria generata, modifica,
+  disattivazione, nuova password), causali (aggiunta, modifica, ordine, flag rivendita, disattivazione)
+  ed email SMTP con email di prova.

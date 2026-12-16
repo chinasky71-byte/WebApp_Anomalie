@@ -74,7 +74,9 @@
       <nav class="nav" aria-label="Sezioni">
         <a href="#inserimento" data-nav="inserimento">Inserimento</a>
         <a href="#mie" data-nav="mie">Le mie anomalie</a>
-        <a href="#admin" data-nav="admin" id="nav-admin" hidden>Amministrazione</a>
+        <a href="#validazione" data-nav="validazione" class="adm-only" hidden>Validazione</a>
+        <a href="#invii" data-nav="invii" class="adm-only" hidden>Invii ed export</a>
+        <a href="#admin" data-nav="admin" class="adm-only" hidden>Amministrazione</a>
       </nav>
     </div>
     <div class="top-r">
@@ -92,6 +94,11 @@
         <h1 id="grid-title">Inserimento anomalie</h1>
         <p id="grid-sub" class="sub">Registro Protocollo · ogni riga completa si salva da sola quando passi alla riga successiva e va all'amministratore per la validazione.</p>
       </div>
+      <div class="tools" id="adm-tools" hidden>
+        <button type="button" class="tb primary" id="btn-val"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"></path></svg>Valida riga</button>
+        <button type="button" class="tb" id="btn-val-all">Valida tutte le righe mostrate</button>
+        <button type="button" class="tb" id="btn-reload">Ricarica</button>
+      </div>
       <div class="tools" id="grid-tools">
         <button type="button" class="tb primary" id="btn-add"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Nuova riga</button>
         <button type="button" class="tb" id="btn-dup"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path></svg>Copia riga sopra</button>
@@ -103,11 +110,14 @@
       <label for="f-status">Stato</label>
       <select id="f-status">
         <option value="">Tutti</option>
+        <option value="da_validare,da_correggere">Aperte (da validare e da correggere)</option>
         <option value="da_correggere">Da correggere</option>
         <option value="da_validare">Da validare</option>
         <option value="validata">Validate</option>
         <option value="inviata">Inviate</option>
       </select>
+      <label for="f-op" class="adm-f" hidden>Operatore</label>
+      <select id="f-op" class="adm-f" hidden><option value="">Tutti</option></select>
       <label for="f-anno">Anno</label>
       <select id="f-anno"></select>
       <label for="f-da">Data documento da</label>
@@ -188,6 +198,13 @@
         <div id="det-note" class="adm-note" hidden><strong>Nota dell'amministratore:</strong> <span id="det-note-text"></span></div>
         <ul id="det-errs" class="errs" hidden></ul>
         <p id="det-ok" class="okline" hidden></p>
+        <div id="det-adm" class="det-adm" hidden>
+          <label for="corr-note">Nota per l'operatore (rimanda la riga in correzione)</label>
+          <div class="det-adm-row">
+            <input id="corr-note" class="note-in" maxlength="500" placeholder="Es. In fattura lo sconto concordato è 30%, non 35%.">
+            <button type="button" class="tb" id="btn-corr">Chiedi correzione</button>
+          </div>
+        </div>
       </section>
       <section class="card kbd-card" aria-labelledby="kb-h">
         <h2 id="kb-h">Tastiera</h2>

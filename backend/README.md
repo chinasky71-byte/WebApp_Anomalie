@@ -52,9 +52,11 @@ app/
   deps.py          dipendenze FastAPI: utente, CSRF automatico, ruoli
   validation.py    regole di una riga del registro (le stesse del mockup, stessi messaggi)
   audit.py         audit log append-only
-  routers/         auth, causali, anomalie, admin
+  routers/         auth, causali, anomalie, admin, invii (Fase 3)
+  reports.py       PDF dell'invio ed export Excel
+  mailer.py        impostazioni SMTP e invio email
   cli.py           gen-key, migrate, create-admin, serve
-tests/             88 test (pytest)
+tests/             test automatici (pytest)
 ```
 
 ## API (Fase 1)
@@ -85,7 +87,29 @@ deve coincidere con l'host.
 | GET | `/api/admin/audit` | admin | audit log, filtri `entity`, `entity_id`, `user_id`, `action` |
 | GET | `/api/health` | pubblico | stato per systemd |
 
-Invii email, export XLSX/PDF e impostazioni SMTP arrivano nella Fase 3.
+### Fase 3: invii, PDF, export Excel, email
+
+| Metodo | Percorso | Funzione |
+|---|---|---|
+| GET/PUT | `/api/admin/settings/smtp` | server, porta, sicurezza (`starttls`/`ssl`/`none`), utente, mittente, destinatari `to`/`cc`, oggetto (`{prog}`, `{data}`, `{righe}`). La password non viene mai restituita (`password_set`); nel PUT `password` assente = invariata, `""` = cancellata |
+| POST | `/api/admin/settings/smtp/test` | email di prova (`{to}` facoltativo) |
+| GET | `/api/admin/invii` | invii registrati + righe validate da inviare (`pending` con `row_version`), `next_prog`, `smtp_ready` |
+| GET | `/api/admin/invii/anteprima.pdf` | PDF delle righe validate non ancora inviate |
+| POST | `/api/admin/invii` | `{items: [{id, row_version}], prog?}`: numera gli allegati, genera il PDF, manda l'email e **solo se parte** segna le righe `inviata` (Invio prog., data, settimana ISO, mese) |
+| GET | `/api/admin/invii/{id}/pdf` | PDF di un invio |
+| POST | `/api/admin/invii/{id}/reinvia` | rimanda l'email di un invio («filtrando per Invio prog.») |
+| GET | `/api/admin/export.xlsx` | foglio «Registro Protocollo»; filtri `anno`, `invio_prog`, `stato=inviate\|tutte` |
+
+- **PDF** (fpdf2): A4 orizzontale, intestazioni a blocchi come il registro, note e DDT su una riga
+  sotto la riga a cui si riferiscono (mai separate a fine pagina), numero di pagina.
+- **Excel** (XlsxWriter): stesso ordine, colori (`#99FFCC`, `#CCFFFF`, `#FFFF00`, separatore nero),
+  font (Calibri 9, Wingdings `ü` rosso per «Invio Effettuato», Cambria per AD/AE) e larghezze
+  dell'originale, **senza le colonne nascoste D, H, I, J**. Quantità come numero con l'unità nel
+  formato (`11,222 kg`, `4 cf`), prezzo e sconto della causale nel testo della causale. Ogni testo
+  è scritto come stringa: niente formule (protezione da formula injection).
+- **Numeri degli allegati** (R e AA): progressivi nell'invio; righe dello stesso documento
+  condividono il numero, la rivendita prende il successivo (condiviso tra righe dello stesso DDT).
+- L'email parte fuori dal lock del database: gli operatori possono salvare durante l'invio.
 
 ### Una riga del registro
 

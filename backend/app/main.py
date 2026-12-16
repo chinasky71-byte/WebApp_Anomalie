@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import Settings
 from .db import Database
-from .routers import admin, anomalie, auth, causali
+from .routers import admin, anomalie, auth, causali, invii
 from .security import Passwords
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -103,6 +103,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(causali.router)
     app.include_router(anomalie.router)
     app.include_router(admin.router)
+    app.include_router(invii.router)
 
     # Frontend statico (Fase 2): servito dallo stesso processo se presente
     if FRONTEND_DIR.is_dir():

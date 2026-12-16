@@ -83,6 +83,18 @@ export class Grid {
     });
     $('btn-dup').addEventListener('click', () => this.copyRow(this.active));
     $('btn-save').addEventListener('click', () => { if (this.active != null) this.commit(this.active, true); });
+    $('btn-val').addEventListener('click', () => {
+      if (this.active == null) { this.setMsg('Clicca prima una cella della riga da validare.', 'info'); return; }
+      this.validateRows([this.active]);
+    });
+    $('btn-val-all').addEventListener('click', () => {
+      const idx = this.rows.map((r, i) => i).filter(i => this.rows[i].status === 'da_validare');
+      if (!idx.length) { this.setMsg('Nessuna riga «Da validare» tra quelle mostrate.', 'info'); return; }
+      if (!confirm('Validare ' + idx.length + (idx.length === 1 ? ' riga' : ' righe') + ' «Da validare» mostrate?')) return;
+      this.validateRows(idx);
+    });
+    $('btn-corr').addEventListener('click', () => { if (this.active != null) this.requestCorrection(this.active, $('corr-note').value); });
+    $('corr-note').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('btn-corr').click(); } });
 
     this.body.addEventListener('input', e => this.onInput(e));
     this.body.addEventListener('change', e => this.onChange(e));
@@ -166,6 +178,16 @@ export class Grid {
         get('/api/anomalie?status=validata,inviata&limit=2000&data_da=' + isoDaysAgo(30) + mine),
       ]);
       items = open.items.concat(closed.items);
+    } else if (mode === 'admin') {
+      const q = new URLSearchParams({ limit: '2000' });
+      if (filters.status) q.set('status', filters.status);
+      if (filters.op) q.set('created_by', filters.op);
+      if (filters.anno) q.set('anno', filters.anno);
+      if (filters.da) q.set('data_da', filters.da);
+      if (filters.a) q.set('data_a', filters.a);
+      const res = await get('/api/anomalie?' + q.toString());
+      items = res.items;
+      this.truncated = res.total > res.items.length ? res.total : 0;
     } else {
       const q = new URLSearchParams({ limit: '2000' });
       if (filters.status) q.set('status', filters.status);
@@ -311,7 +333,11 @@ export class Grid {
     this.rows.forEach((r, i) => this.updateRow(i));
   }
 
-  locked(r) { return this.mode === 'readonly' || r.status === 'validata' || r.status === 'inviata'; }
+  locked(r) {
+    // L'amministratore può ancora correggere una riga validata; inviata è in sola lettura per tutti
+    if (this.mode === 'admin') return r.status === 'inviata';
+    return r.status === 'validata' || r.status === 'inviata';
+  }
 
   rowErrors(r) {
     const errs = validate(r.f, this.causAll);
@@ -403,12 +429,15 @@ export class Grid {
     const r = this.active != null ? this.rows[this.active] : null;
     const chip = $('det-chip'), note = $('det-note'), errsEl = $('det-errs'), ok = $('det-ok');
     if (!r) {
+      if ($('det-adm')) $('det-adm').hidden = true;
       $('det-h').textContent = 'Nessuna riga selezionata';
       $('det-meta').textContent = 'Clicca una cella della griglia.';
       chip.hidden = true; note.hidden = true; errsEl.hidden = true; ok.hidden = true;
       return;
     }
     const i = this.active;
+    const adm = $('det-adm');
+    if (adm) adm.hidden = !(this.mode === 'admin' && r.id != null && r.status !== 'inviata');
     $('det-h').textContent = 'Riga ' + (i + 1) + (r.f.o_den ? ' · ' + r.f.o_den : '');
     let meta;
     if (r.id == null) meta = 'Nuova riga di ' + (r.by || 'te') + ', non ancora salvata.';
@@ -619,6 +648,63 @@ export class Grid {
       return;
     }
     this.focusCell(k, f);
+  }
+
+  // ------------------------------------------------------------------ amministratore
+  async validateRows(indexes) {
+    const list = indexes.map(i => this.rows[i]).filter(r => r && r.id != null && (r.status === 'da_validare' || r.status === 'da_correggere'));
+    if (!list.length) { this.setMsg('Nessuna riga da validare tra quelle scelte.', 'info'); return; }
+    const dirty = list.filter(r => r.dirty || r.saving);
+    if (dirty.length) {
+      this.setMsg('Prima salva le modifiche (Ctrl+S) delle righe ' + dirty.map(r => this.rows.indexOf(r) + 1).join(', ') + ', poi validale.', 'err');
+      return;
+    }
+    const gen = this.loadGen;
+    try {
+      const res = await post('/api/admin/anomalie/validate', { items: list.map(r => ({ id: r.id, row_version: r.row_version })) });
+      if (this.loadGen !== gen) return;
+      const byId = new Map(res.items.map(a => [a.id, a]));
+      list.forEach(r => {
+        const a = byId.get(r.id);
+        if (!a) return;
+        const fresh = this.fromApi(a);
+        Object.assign(r, { status: fresh.status, row_version: fresh.row_version, adminNote: '', updatedAt: fresh.updatedAt });
+        const j = this.rows.indexOf(r);
+        if (j >= 0) this.updateRow(j);
+      });
+      this.renderCounts();
+      this.setMsg(list.length === 1 ? 'Riga ' + (this.rows.indexOf(list[0]) + 1) + ' validata: pronta per l\'invio.'
+        : list.length + ' righe validate: pronte per l\'invio.', 'ok');
+    } catch (err) {
+      if (err.status === 401) return;
+      const rows = err.detail && err.detail.rows ? Object.keys(err.detail.rows).map(id => {
+        const r = this.rows.find(x => String(x.id) === id);
+        return (r ? 'riga ' + (this.rows.indexOf(r) + 1) : 'id ' + id) + ' (' + err.detail.rows[id] + ')';
+      }).join(', ') : '';
+      this.setMsg(err.message + (rows ? ': ' + rows : '') + '. Premi «Ricarica» per i dati aggiornati.', 'err');
+    }
+  }
+
+  async requestCorrection(i, note) {
+    const r = this.rows[i];
+    if (!r || r.id == null) return;
+    note = (note || '').trim();
+    if (!note) { this.setMsg('Scrivi la nota per l\'operatore: spiega cosa correggere.', 'err'); $('corr-note').focus(); return; }
+    if (r.dirty || r.saving) { this.setMsg('Prima salva le modifiche della riga (Ctrl+S), poi rimandala in correzione.', 'err'); return; }
+    const gen = this.loadGen;
+    try {
+      const a = await post('/api/admin/anomalie/' + r.id + '/request-correction', { note, row_version: r.row_version });
+      if (this.loadGen !== gen) return;
+      const fresh = this.fromApi(a);
+      Object.assign(r, { status: fresh.status, row_version: fresh.row_version, adminNote: fresh.adminNote, updatedAt: fresh.updatedAt });
+      const j = this.rows.indexOf(r);
+      if (j >= 0) { this.updateRow(j); this.renderCounts(); }
+      $('corr-note').value = '';
+      this.setMsg('Riga ' + (j + 1) + ' rimandata a ' + (r.by || 'l\'operatore') + ' con la nota.', 'ok');
+    } catch (err) {
+      if (err.status === 401) return;
+      this.setMsg('Correzione non richiesta: ' + err.message, 'err');
+    }
   }
 
   // ------------------------------------------------------------------ salvataggio
