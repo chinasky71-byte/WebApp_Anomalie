@@ -47,7 +47,7 @@ async function boot() {
 async function enter(res) {
   const prevUser = me ? me.id : null;
   me = res.user;
-  setCsrf(res.csrf_token);
+  setCsrf(res.csrf_token, res.user.id);
   if (me.must_change_password) { openPassword(false); return; }
   $('who-ini').textContent = initials(me.display_name);
   $('who-name').textContent = me.display_name;
@@ -56,6 +56,7 @@ async function enter(res) {
   if (grid && prevUser === me.id) {
     // Nuovo accesso dopo una sessione scaduta: la griglia (con le righe non salvate) resta com'è
     grid.setMsg('Accesso eseguito di nuovo: puoi riprendere da dove eri rimasto.', 'ok');
+    if (lastPage !== currentPage()) await route();
     return;
   }
   grid = new Grid({ user: me, onSaveTime: t => { $('save-label').textContent = 'Ultimo salvataggio ' + t; } });
@@ -76,7 +77,7 @@ $('login-form').addEventListener('submit', async e => {
     $('login-pass').value = '';
     formMsg('login-msg', '');
     // Un altro utente sullo stesso browser: si riparte da zero, senza i dati del precedente
-    if (me && me.id !== res.user.id) { location.hash = ''; location.reload(); return; }
+    if (me && me.id !== res.user.id) { if (grid) grid.leaving = true; location.hash = ''; location.reload(); return; }
     await enter(res);
   } catch (err) {
     $('login-pass').value = '';
@@ -133,6 +134,7 @@ $('btn-logout').addEventListener('click', logout);
 async function logout() {
   if (grid && grid.hasUnsaved() && !confirm('Ci sono righe non salvate che andranno perse. Uscire comunque?')) return;
   try { await post('/api/auth/logout', {}, { noAuthEvent: true }); } catch (e) { /* già uscito */ }
+  if (grid) grid.leaving = true;
   me = null; grid = null; setCsrf(null);
   // Ricarica la pagina: nessun dato dell'utente precedente resta in memoria
   location.hash = '';
@@ -148,9 +150,11 @@ function currentPage() {
 }
 
 let routing = false;
+let pendingRoute = false;
 let lastPage = null;
 async function route() {
-  if (!me || !grid || routing) return;
+  if (!me || !grid) return;
+  if (routing) { pendingRoute = true; return; }
   const page = currentPage();
   if (lastPage && lastPage !== page && grid.hasUnsaved()
       && !confirm('Ci sono righe non salvate: cambiando pagina andranno perse. Continuare?')) {
@@ -193,6 +197,8 @@ async function route() {
   } finally {
     routing = false;
   }
+  // un cambio di pagina arrivato mentre si caricava la precedente
+  if (pendingRoute) { pendingRoute = false; route(); }
 }
 
 function readFilters() {

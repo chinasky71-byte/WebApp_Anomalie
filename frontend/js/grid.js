@@ -88,7 +88,14 @@ export class Grid {
     this.body.addEventListener('change', e => this.onChange(e));
     this.body.addEventListener('focusin', e => this.onFocus(e));
     this.body.addEventListener('keydown', e => this.onKey(e));
+    document.addEventListener('keydown', e => {
+      if (!e.ctrlKey || (e.key !== 's' && e.key !== 'S') || this.body.contains(e.target)) return;
+      if (document.getElementById('page-grid').hidden || document.getElementById('view-app').hidden) return;
+      e.preventDefault();
+      if (this.active != null) this.commit(this.active, true);
+    });
     window.addEventListener('beforeunload', e => {
+      if (this.leaving) return;
       if (this.rows.some(r => r.dirty && !(r.id == null && isEmpty(r.f)))) { e.preventDefault(); e.returnValue = ''; }
     });
   }
@@ -148,6 +155,7 @@ export class Grid {
   }
 
   async load(mode, filters) {
+    this.loadGen = (this.loadGen || 0) + 1;
     this.mode = mode;
     const mine = this.user.role === 'admin' ? '&created_by=' + this.user.id : '';
     let items = [];
@@ -526,7 +534,7 @@ export class Grid {
     const i = +el.dataset.i;
     const isIns = e.key === 'Insert';
     if (isIns && e.shiftKey && e.ctrlKey) { e.preventDefault(); this.copyRow(i); return; }
-    if ((isIns && e.shiftKey) || (e.ctrlKey && (e.key === '\'' || e.code === 'Quote'))) { e.preventDefault(); this.copyCell(i, f, el); return; }
+    if ((isIns && e.shiftKey) || (e.ctrlKey && e.key === '\'')) { e.preventDefault(); this.copyCell(i, f, el); return; }
     if (e.ctrlKey && (e.key === 's' || e.key === 'S')) { e.preventDefault(); this.commit(i, true); return; }
     const nav = el.tagName !== 'SELECT' && el.type !== 'date';
     if (e.key === 'Enter' || (nav && e.key === 'ArrowDown')) { e.preventDefault(); this.move(i, i + 1, f); return; }
@@ -642,7 +650,10 @@ export class Grid {
   async save(i) {
     const r = this.rows[i];
     const seq = r.editSeq;
+    const gen = this.loadGen;
     const wasCorr = r.status === 'da_correggere';
+    // indice attuale della riga: la griglia può essere stata ricaricata durante il salvataggio
+    const idx = () => (this.loadGen === gen ? this.rows.indexOf(r) : -1);
     r.saving = true;
     this.updateRow(i);
     try {
@@ -656,42 +667,60 @@ export class Grid {
       if (r.editSeq === seq) { r.f = fresh.f; r.dirty = false; r.showErr = false; }
       const t = hhmm(new Date());
       this.onSaveTime(t);
-      this.setMsg('Riga ' + (i + 1) + (wasCorr ? ' corretta e rimandata all\'amministratore' : ' salvata alle ' + t + ' · in attesa di validazione') + '.', 'ok');
+      const j = idx();
+      if (j >= 0) this.setMsg('Riga ' + (j + 1) + (wasCorr ? ' corretta e rimandata all\'amministratore' : ' salvata alle ' + t + ' · in attesa di validazione') + '.', 'ok');
     } catch (err) {
-      this.handleSaveError(i, err);
+      r.pending = false;
+      await this.handleSaveError(r, err, idx);
     } finally {
       r.saving = false;
-      this.updateRow(i);
-      this.renderCounts();
-      if (r.pending) { r.pending = false; if (r.dirty) this.commit(i, false); }
+      const j = idx();
+      if (j >= 0) {
+        this.updateRow(j);
+        this.renderCounts();
+        if (r.pending) { r.pending = false; if (r.dirty) this.commit(j, false); }
+      }
+      r.pending = false;
     }
   }
 
-  async handleSaveError(i, err) {
-    const r = this.rows[i];
-    if (!(err instanceof ApiError)) { this.setMsg('Riga ' + (i + 1) + ' non salvata: errore imprevisto.', 'err'); return; }
+  async handleSaveError(r, err, idx) {
+    const n = () => { const j = idx(); return j >= 0 ? 'Riga ' + (j + 1) : 'Una riga'; };
+    if (!(err instanceof ApiError)) { if (idx() >= 0) this.setMsg(n() + ' non salvata: errore imprevisto.', 'err'); return; }
     if (err.status === 422 && err.errors) {
       r.serverErrs = Object.assign({}, err.errors);
       r.showErr = true;
-      this.setMsg('Riga ' + (i + 1) + ' non salvata: ' + err.message, 'err');
+      if (idx() >= 0) this.setMsg(n() + ' non salvata: ' + err.message, 'err');
       return;
     }
     if (err.status === 409) {
-      const cur = err.detail && err.detail.current;
-      let fresh = null;
-      if (cur) fresh = this.fromApi(cur);
-      else if (r.id != null) {
+      let fresh = err.detail && err.detail.current ? this.fromApi(err.detail.current) : null;
+      if (!fresh && r.id != null) {
         try { fresh = this.fromApi(await get('/api/anomalie/' + r.id)); } catch (e) { fresh = null; }
       }
-      if (fresh) {
-        Object.assign(r, { id: fresh.id, status: fresh.status, row_version: fresh.row_version, f: fresh.f, adminNote: fresh.adminNote,
-          proto: fresh.proto, updatedAt: fresh.updatedAt, dirty: false, showErr: false, serverErrs: {} });
-        this.updateRow(i); this.renderCounts();
+      if (idx() < 0) return;
+      if (!fresh) { this.setMsg(n() + ' non salvata: ' + err.message, 'err'); return; }
+      Object.assign(r, { status: fresh.status, row_version: fresh.row_version, adminNote: fresh.adminNote,
+        proto: fresh.proto, updatedAt: fresh.updatedAt });
+      if (this.locked(r)) {
+        // ormai validata o inviata: valgono i dati del server
+        Object.assign(r, { f: fresh.f, dirty: false, showErr: false, serverErrs: {} });
+        this.setMsg(n() + ' non salvata: nel frattempo è stata ' + (r.status === 'inviata' ? 'inviata' : 'validata') + ' dall\'amministratore. Ora mostra i dati registrati.', 'err');
+        return;
       }
-      this.setMsg('Riga ' + (i + 1) + ' non salvata: ' + err.message + '. Ho ricaricato i dati attuali della riga.', 'err');
+      // le modifiche restano sullo schermo: basta salvare di nuovo sulla versione aggiornata
+      const diff = FIELDS.filter(f => (fresh.f[f] || '') !== (r.f[f] || '')).map(f => LBL[f] || f);
+      this.setMsg(n() + ' non salvata: era stata modificata sul server' + (r.adminNote ? ' (c\'è una nota dell\'amministratore)' : '')
+        + '. Le tue modifiche sono ancora sullo schermo' + (diff.length ? ' (diverse dal server: ' + diff.join(', ') + ')' : '')
+        + ': premi Ctrl+S per salvarle.', 'err');
       return;
     }
-    if (err.status === 401) { this.setMsg('Sessione scaduta: accedi di nuovo. La riga ' + (i + 1) + ' non è stata salvata.', 'err'); return; }
-    this.setMsg('Riga ' + (i + 1) + ' non salvata: ' + err.message, 'err');
+    if (idx() < 0) return;
+    if (err.status === 401) { this.setMsg('Sessione scaduta: accedi di nuovo. ' + n() + ' non è stata salvata.', 'err'); return; }
+    if (err.status === 0) {
+      this.setMsg(n() + ': ' + err.message + '. Se la connessione è caduta durante il salvataggio, controlla in «Le mie anomalie» prima di salvarla di nuovo, per non creare un doppione.', 'err');
+      return;
+    }
+    this.setMsg(n() + ' non salvata: ' + err.message, 'err');
   }
 }

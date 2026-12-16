@@ -325,3 +325,9 @@ def test_audit_traccia_operazioni(login, users, app):
     actions = [e["action"] for e in log]
     assert actions == ["anomalia_modificata", "anomalia_creata"]
     assert '"o_qta": "5"' in log[0]["after"] and '"o_qta": "11.222"' in log[0]["before"]
+
+
+@pytest.mark.parametrize("campo,valore", [("o_cod", "٣٨٣٧٠"), ("o_doc", "３７４５３１"), ("o_qta", "١١")])
+def test_cifre_non_ascii_rifiutate(op, app, campo, valore):
+    errs = errors_of(op.post("/api/anomalie", json=riga(app, **{campo: valore})))
+    assert campo in errs

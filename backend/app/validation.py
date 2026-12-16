@@ -65,11 +65,11 @@ LABELS = {
 }
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
-_DIGITS = re.compile(r"^\d+$")
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_CF = re.compile(r"^[1-9]\d{0,8}$")
-_KG = re.compile(r"^\d{1,9}([.,]\d{1,3})?$")
-_DEC2 = re.compile(r"^\d{1,9}([.,]\d{1,2})?$")
+_DIGITS = re.compile(r"^\d+$", re.ASCII)
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
+_CF = re.compile(r"^[1-9]\d{0,8}$", re.ASCII)
+_KG = re.compile(r"^\d{1,9}([.,]\d{1,3})?$", re.ASCII)
+_DEC2 = re.compile(r"^\d{1,9}([.,]\d{1,2})?$", re.ASCII)
 
 
 @dataclass(frozen=True)
