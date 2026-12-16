@@ -1,0 +1,101 @@
+# Installazione sul Raspberry Pi (Fase 4)
+
+Un solo Raspberry Pi 4 (2–4 GB) con **Raspberry Pi OS Lite 64 bit (Bookworm)** basta per 3 operatori
+e 1 amministratore. Componenti: il servizio `registro-anomalie` (FastAPI, ~100 MB di RAM, solo su
+127.0.0.1), **Caddy** per l'HTTPS, un **backup giornaliero** cifrato. Nessun database server, nessun container.
+
+## 1. Preparare il Raspberry Pi
+
+1. Con *Raspberry Pi Imager* scrivi **Raspberry Pi OS Lite (64-bit)** sulla scheda SD (o meglio su un SSD USB).
+   Nelle impostazioni dell'Imager: nome host `registro`, utente e password, SSH attivo, fuso orario Europe/Rome.
+2. Avvia il Pi collegato alla rete dell'ufficio e dal router assegnagli un **indirizzo IP fisso**.
+3. Collegati: `ssh utente@registro.local` e aggiorna: `sudo apt update && sudo apt full-upgrade -y`.
+
+## 2. Installare
+
+```bash
+sudo apt install -y git
+sudo git clone https://github.com/chinasky71-byte/webapp_anomalie /opt/registro-anomalie
+sudo /opt/registro-anomalie/deploy/install.sh registro.local
+sudo registro-cli create-admin admin --display-name "Nome Cognome"
+```
+
+`install.sh` crea l'utente di servizio `registro`, la **chiave del database** in
+`/etc/registro-anomalie/db.key` (solo la prima volta), l'ambiente Python, applica le migrazioni,
+installa i servizi systemd e configura Caddy per `https://registro.local`.
+
+> **La chiave è tutto.** Senza `/etc/registro-anomalie/db.key` il database e i backup sono illeggibili.
+> Subito dopo l'installazione copiala su una chiavetta USB da custodire **lontano dal Pi**:
+> `sudo cp /etc/registro-anomalie/db.key /media/<chiavetta>/registro-db.key`
+
+Il primo amministratore entra su `https://registro.local`, poi da **Amministrazione** crea gli
+operatori (con password provvisoria, da cambiare al primo accesso) e configura l'**email SMTP**.
+
+## 3. HTTPS in rete locale
+
+Caddy emette da solo un certificato per `registro.local` con una propria autorità (CA) interna.
+Perché i browser non mostrino l'avviso, su ogni PC dell'ufficio va installato **una volta** il
+certificato radice:
+
+```bash
+sudo cp /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt /tmp/registro-ca.crt
+# poi copialo sul PC (es. con una chiavetta o: scp utente@registro.local:/tmp/registro-ca.crt .)
+```
+
+- **Windows**: doppio clic su `registro-ca.crt` → *Installa certificato* → *Computer locale* →
+  *Autorità di certificazione radice attendibili*.
+- **macOS**: doppio clic → Portachiavi *Sistema* → apri il certificato → *Fidati sempre*.
+
+Se i PC non risolvono `registro.local`, usa l'IP fisso: `sudo /opt/registro-anomalie/deploy/install.sh 192.168.1.50`.
+Con un dominio vero che punta al Pi, togli la riga `tls internal` da `/etc/caddy/Caddyfile`:
+Caddy prenderà un certificato pubblico da solo.
+
+## 4. Backup e ripristino
+
+- Ogni notte alle 02:30 (`registro-backup.timer`) viene creata in `/var/lib/registro-anomalie/backup`
+  una copia **cifrata con la stessa chiave** e **verificata** (`integrity_check`); se ne tengono 30.
+- Seconda copia su chiavetta USB (consigliata): crea `/etc/registro-anomalie/backup.env` con
+  `REGISTRO_BACKUP_COPY_DIR=/media/backup` (chiavetta montata in modo stabile, es. via `/etc/fstab`
+  con `nofail`). Se la chiavetta manca, il backup locale si fa comunque e il log lo segnala.
+- Backup manuale: `sudo systemctl start registro-backup` · stato: `systemctl list-timers registro-backup`
+  · esito: `journalctl -u registro-backup -n 20`.
+- Verifica di una copia: `sudo registro-cli check /var/lib/registro-anomalie/backup/registro-AAAAMMGG-hhmmss.db`
+
+**Ripristino** (es. dopo la rottura della scheda SD): reinstalla come al punto 2, poi
+
+```bash
+sudo systemctl stop registro-anomalie
+sudo install -m 0400 -o registro -g registro /media/<chiavetta>/registro-db.key /etc/registro-anomalie/db.key
+sudo rm -f /var/lib/registro-anomalie/registro.db-wal /var/lib/registro-anomalie/registro.db-shm
+sudo install -m 0600 -o registro -g registro <copia>.db /var/lib/registro-anomalie/registro.db
+sudo registro-cli check && sudo systemctl start registro-anomalie
+```
+
+## 5. Aggiornare
+
+```bash
+cd /opt/registro-anomalie && sudo git pull && sudo deploy/install.sh registro.local
+```
+
+Le migrazioni del database si applicano da sole; chiave, dati e impostazioni restano.
+
+## 6. Controlli utili
+
+| Cosa | Comando |
+|---|---|
+| Stato del servizio | `systemctl status registro-anomalie` |
+| Log dell'applicazione | `journalctl -u registro-anomalie -f` |
+| Log degli accessi HTTPS | `sudo tail -f /var/log/caddy/registro.log` |
+| Memoria usata | `systemctl show registro-anomalie -p MemoryCurrent` |
+| Riavvio | `sudo systemctl restart registro-anomalie` |
+
+## Sicurezza in breve
+
+- Dati su disco cifrati (SQLCipher AES-256); chiave leggibile solo dall'utente `registro`.
+- Il servizio gira come utente senza privilegi, con filesystem in sola lettura tranne la cartella dati,
+  senza capability, con un tetto di memoria (600 MB) e riavvio automatico.
+- Il backend ascolta solo su 127.0.0.1: dalla rete si passa solo da Caddy (HTTPS, HSTS, limite 2 MB
+  per richiesta). Cookie `__Host-` Secure/HttpOnly/SameSite=Strict, CSRF, limite ai tentativi di login,
+  password Argon2id, CSP rigida.
+- Consigliato: `sudo apt install unattended-upgrades` per gli aggiornamenti di sicurezza automatici e un
+  firewall che lasci aperte solo le porte 22, 80, 443 (`sudo apt install ufw && sudo ufw allow 22,80,443/tcp && sudo ufw enable`).

@@ -1,0 +1,54 @@
+# Registro Anomalie - backend FastAPI (1 worker) dietro Caddy, in ascolto solo su 127.0.0.1:8000
+[Unit]
+Description=Registro Anomalie (webapp)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=registro
+Group=registro
+WorkingDirectory=/opt/registro-anomalie/backend
+Environment=PYTHONUNBUFFERED=1
+Environment=REGISTRO_DB_PATH=/var/lib/registro-anomalie/registro.db
+Environment=REGISTRO_DB_KEY_FILE=/etc/registro-anomalie/db.key
+Environment=REGISTRO_COOKIE_SECURE=1
+EnvironmentFile=-/etc/registro-anomalie/registro.env
+ExecStart=/opt/registro-anomalie/.venv/bin/python -m app.cli serve --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+
+# Risorse: l'applicazione usa ~100 MB; un tetto evita che un problema blocchi il Raspberry Pi
+MemoryHigh=400M
+MemoryMax=600M
+TasksMax=64
+
+# Isolamento
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/registro-anomalie
+ReadOnlyPaths=/etc/registro-anomalie
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

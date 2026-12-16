@@ -4,16 +4,21 @@
     python -m app.cli migrate                  # crea/aggiorna lo schema del database cifrato
     python -m app.cli create-admin USERNAME    # crea un amministratore (password chiesta a terminale)
     python -m app.cli serve                    # avvia il server su 127.0.0.1:8000 (1 worker)
+    python -m app.cli backup DIR [--keep N]    # copia cifrata e verificata del database, rotazione
+    python -m app.cli check [FILE]             # verifica integrità (database o una copia di backup)
 """
 from __future__ import annotations
 
 import argparse
 import getpass
+import os
 import secrets
 import sys
+from datetime import datetime
+from pathlib import Path
 
 from .config import ConfigError, Settings
-from .db import Database, IntegrityError, utcnow
+from .db import Database, IntegrityError, WrongKeyError, connect, utcnow
 from .security import Passwords
 
 
@@ -72,6 +77,68 @@ def cmd_create_admin(args) -> int:
     return 0
 
 
+def _check_file(path: str, key: str) -> str:
+    conn = connect(path, key)
+    try:
+        res = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        conn.execute("SELECT count(*) FROM anomalie").fetchone()
+        return res
+    finally:
+        conn.close()
+
+
+def cmd_backup(args) -> int:
+    """Copia a caldo con l'API di backup di SQLite: la copia resta cifrata con la stessa chiave."""
+    settings = Settings.from_env()
+    settings.validate()
+    dest_dir = Path(args.dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(dest_dir, 0o700)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    final = dest_dir / f"registro-{stamp}.db"
+    n = 1
+    while final.exists():
+        final = dest_dir / f"registro-{stamp}-{n}.db"
+        n += 1
+    tmp = dest_dir / f".registro-{stamp}.db.tmp"
+    src = connect(settings.db_path, settings.db_key)
+    try:
+        dst = connect(str(tmp), settings.db_key)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    for extra in (Path(str(tmp) + "-wal"), Path(str(tmp) + "-shm")):
+        extra.unlink(missing_ok=True)
+    res = _check_file(str(tmp), settings.db_key)
+    if res != "ok":
+        tmp.unlink(missing_ok=True)
+        print(f"Backup NON valido (integrity_check: {res})", file=sys.stderr)
+        return 1
+    os.chmod(tmp, 0o600)
+    tmp.rename(final)
+    olds = sorted(dest_dir.glob("registro-*.db"))
+    for old in olds[: max(0, len(olds) - args.keep)]:
+        old.unlink()
+    print(f"Backup creato e verificato: {final}")
+    return 0
+
+
+def cmd_check(args) -> int:
+    settings = Settings.from_env()
+    settings.validate()
+    path = args.file or settings.db_path
+    try:
+        res = _check_file(path, settings.db_key)
+    except WrongKeyError as exc:
+        print(f"{path}: {exc}", file=sys.stderr)
+        return 1
+    print(f"{path}: {res}")
+    return 0 if res == "ok" else 1
+
+
 def cmd_serve(args) -> int:
     import uvicorn
 
@@ -85,6 +152,9 @@ def cmd_serve(args) -> int:
         forwarded_allow_ips="127.0.0.1",
         server_header=False,
         log_level="info",
+        # 3 operatori + 1 amministratore: un tetto basso protegge la RAM del Raspberry Pi
+        limit_concurrency=args.limit_concurrency,
+        timeout_keep_alive=10,
     )
     return 0
 
@@ -101,7 +171,15 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("serve", help="avvia il server")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--limit-concurrency", type=int, default=40)
     s.set_defaults(func=cmd_serve)
+    b = sub.add_parser("backup", help="copia cifrata e verificata del database")
+    b.add_argument("dir")
+    b.add_argument("--keep", type=int, default=30, help="copie da conservare (default 30)")
+    b.set_defaults(func=cmd_backup)
+    c = sub.add_parser("check", help="verifica l'integrità del database o di un backup")
+    c.add_argument("file", nargs="?")
+    c.set_defaults(func=cmd_check)
     args = p.parse_args(argv)
     try:
         return args.func(args)

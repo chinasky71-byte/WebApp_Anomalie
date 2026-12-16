@@ -81,6 +81,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         if request.url.path.startswith("/api/"):
             h["Cache-Control"] = "no-store"
+        else:
+            # file statici: il browser ricontrolla sempre (ETag), così un aggiornamento arriva subito
+            h.setdefault("Cache-Control", "no-cache")
         return response
 
     @app.exception_handler(RequestValidationError)

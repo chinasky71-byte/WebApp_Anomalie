@@ -1,0 +1,27 @@
+# Backup giornaliero del database: copia cifrata (stessa chiave), verificata, con rotazione
+[Unit]
+Description=Registro Anomalie - backup del database
+After=registro-anomalie.service
+
+[Service]
+Type=oneshot
+User=registro
+Group=registro
+WorkingDirectory=/opt/registro-anomalie/backend
+Environment=REGISTRO_DB_PATH=/var/lib/registro-anomalie/registro.db
+Environment=REGISTRO_DB_KEY_FILE=/etc/registro-anomalie/db.key
+Environment=REGISTRO_BACKUP_DIR=/var/lib/registro-anomalie/backup
+Environment=REGISTRO_BACKUP_KEEP=30
+EnvironmentFile=-/etc/registro-anomalie/backup.env
+ExecStart=/opt/registro-anomalie/deploy/backup.sh
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/registro-anomalie -/media -/mnt
+ReadOnlyPaths=/etc/registro-anomalie
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,26 @@
+# Caddy davanti al Registro Anomalie: HTTPS, compressione, limite sulle richieste.
+# REGISTRO_HOST arriva da /etc/default/caddy (impostato da install.sh).
+#
+# In rete locale senza dominio pubblico Caddy usa la propria autorità di certificazione
+# («tls internal»): i PC dei client devono fidarsi del certificato radice (vedi deploy/README.md).
+# Con un dominio pubblico che punta al Raspberry Pi basta togliere la riga «tls internal».
+{$REGISTRO_HOST:registro.local} {
+	tls internal
+	encode zstd gzip
+	request_body {
+		max_size 2MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy 127.0.0.1:8000 {
+		header_up X-Forwarded-Proto {scheme}
+	}
+	log {
+		output file /var/log/caddy/registro.log {
+			roll_size 5MiB
+			roll_keep 5
+		}
+	}
+}

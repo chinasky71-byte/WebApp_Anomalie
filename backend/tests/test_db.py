@@ -104,3 +104,28 @@ def test_file_chiave_con_permessi_larghi(tmp_path):
         read_key_file(p)
     p.chmod(0o400)
     assert read_key_file(p) == "a" * 64
+
+
+def test_backup_cifrato_e_verificato(tmp_path, monkeypatch):
+    """`app.cli backup` crea una copia cifrata, verificata, con rotazione."""
+    import secrets as _s
+    from app import cli
+    from app.db import Database
+
+    key = _s.token_hex(32)
+    db_path = tmp_path / "registro.db"
+    d = Database(str(db_path), key)
+    d.migrate()
+    d.close()
+    monkeypatch.setenv("REGISTRO_DB_PATH", str(db_path))
+    monkeypatch.setenv("REGISTRO_DB_KEY", key)
+    monkeypatch.delenv("REGISTRO_DB_KEY_FILE", raising=False)
+    out = tmp_path / "bk"
+    for _ in range(3):
+        assert cli.main(["backup", str(out), "--keep", "2"]) == 0
+    files = sorted(out.glob("registro-*.db"))
+    assert len(files) == 2
+    assert not files[0].read_bytes().startswith(b"SQLite format 3")
+    assert cli.main(["check", str(files[-1])]) == 0
+    monkeypatch.setenv("REGISTRO_DB_KEY", _s.token_hex(32))
+    assert cli.main(["check", str(files[-1])]) == 1
