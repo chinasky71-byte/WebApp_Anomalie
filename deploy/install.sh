@@ -29,7 +29,7 @@ fi
 
 echo "==> Pacchetti di sistema"
 apt-get update -qq
-apt-get install -y -qq python3 python3-venv python3-pip caddy >/dev/null
+apt-get install -y -qq python3 python3-venv python3-pip caddy curl >/dev/null
 PY=$(command -v python3)
 "$PY" -c 'import sys; assert sys.version_info >= (3, 11), sys.version' \
   || { echo "Serve Python 3.11 o più recente" >&2; exit 1; }
@@ -43,9 +43,14 @@ install -d -m 0700 -o "$USER_" -g "$USER_" "$ETC"
 
 echo "==> Chiave del database"
 if [ ! -s "$ETC/db.key" ]; then
-  umask 077
-  "$PY" -c 'import secrets; print(secrets.token_hex(32))' > "$ETC/db.key"
+  ( umask 077; "$PY" -c 'import secrets; print(secrets.token_hex(32))' > "$ETC/db.key" )
   NEWKEY=1
+  if [ -s "$DATA/registro.db" ]; then
+    echo "ATTENZIONE: esiste già un database ma non la sua chiave: con una chiave nuova non si apre." >&2
+    echo "Rimetti la chiave originale in $ETC/db.key (vedi deploy/README.md, Ripristino) e rilancia." >&2
+    rm -f "$ETC/db.key"
+    exit 1
+  fi
 fi
 chown "$USER_:$USER_" "$ETC/db.key"
 chmod 0400 "$ETC/db.key"
@@ -55,6 +60,8 @@ if [ ! -x "$APP/.venv/bin/python" ]; then "$PY" -m venv "$APP/.venv"; fi
 "$APP/.venv/bin/pip" install -q --upgrade pip
 "$APP/.venv/bin/pip" install -q -r "$APP/backend/requirements.txt"
 chown -R root:root "$APP"
+# il codice e l'ambiente Python devono essere leggibili dall'utente di servizio
+chmod -R u=rwX,go=rX "$APP"
 chmod 0755 "$APP/deploy/backup.sh"
 
 echo "==> Comando di amministrazione /usr/local/bin/registro-cli"
@@ -95,8 +102,12 @@ systemctl daemon-reload
 systemctl enable caddy >/dev/null
 systemctl restart caddy
 
-sleep 2
-if curl -fsS http://127.0.0.1:8000/api/health >/dev/null; then
+OK=0
+for _ in $(seq 1 40); do
+  if curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then OK=1; break; fi
+  sleep 1
+done
+if [ "$OK" = 1 ]; then
   echo "==> Servizio attivo."
 else
   echo "ATTENZIONE: il servizio non risponde. Controlla: journalctl -u registro-anomalie -n 50" >&2
@@ -114,6 +125,7 @@ if [ "${NEWKEY:-0}" = 1 ]; then
 
   !!! È stata creata una NUOVA chiave del database: $ETC/db.key
   !!! Senza questa chiave i dati e i backup sono illeggibili. Copiala SUBITO su una chiavetta USB
-  !!! da custodire separata dal Raspberry Pi:   sudo cp $ETC/db.key /media/<chiavetta>/
+  !!! da custodire separata dal Raspberry Pi (istruzioni in deploy/README.md, «La chiave»).
+  !!! Se stai RIPRISTINANDO un'installazione, fermati: questa NON è la chiave dei tuoi backup.
 KEY
 fi

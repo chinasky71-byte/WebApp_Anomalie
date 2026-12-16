@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -32,6 +33,11 @@ def _parse(s: str) -> datetime:
 
 
 class Passwords:
+    """Argon2id. Al massimo 2 calcoli alla volta: ognuno usa ~64 MiB di RAM, e su un Raspberry Pi
+    molti login in parallelo esaurirebbero la memoria del servizio."""
+
+    _slots = threading.BoundedSemaphore(2)
+
     def __init__(self, settings: Settings):
         self._ph = PasswordHasher(
             time_cost=settings.argon2_time_cost,
@@ -44,11 +50,13 @@ class Passwords:
         self._dummy = self._ph.hash(secrets.token_urlsafe(16))
 
     def hash(self, password: str) -> str:
-        return self._ph.hash(password)
+        with self._slots:
+            return self._ph.hash(password)
 
     def verify(self, stored_hash: str | None, password: str) -> bool:
         try:
-            return self._ph.verify(stored_hash or self._dummy, password) and stored_hash is not None
+            with self._slots:
+                return self._ph.verify(stored_hash or self._dummy, password) and stored_hash is not None
         except (VerifyMismatchError, VerificationError, InvalidHashError):
             return False
 

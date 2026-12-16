@@ -4,6 +4,11 @@
 # In rete locale senza dominio pubblico Caddy usa la propria autorità di certificazione
 # («tls internal»): i PC dei client devono fidarsi del certificato radice (vedi deploy/README.md).
 # Con un dominio pubblico che punta al Raspberry Pi basta togliere la riga «tls internal».
+{
+	# la CA interna non va installata nel sistema del Pi (Caddy gira senza privilegi)
+	skip_install_trust
+}
+
 {$REGISTRO_HOST:registro.local} {
 	tls internal
 	encode zstd gzip
@@ -15,7 +20,10 @@
 		-Server
 	}
 	reverse_proxy 127.0.0.1:8000 {
-		header_up X-Forwarded-Proto {scheme}
+		# connessioni inattive chiuse prima di Uvicorn (keep-alive 10 s): niente 502 sporadici
+		transport http {
+			keepalive 5s
+		}
 	}
 	log {
 		output file /var/log/caddy/registro.log {

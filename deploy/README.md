@@ -38,7 +38,7 @@ Perché i browser non mostrino l'avviso, su ogni PC dell'ufficio va installato *
 certificato radice:
 
 ```bash
-sudo cp /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt /tmp/registro-ca.crt
+sudo install -m 0644 /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt /tmp/registro-ca.crt
 # poi copialo sul PC (es. con una chiavetta o: scp utente@registro.local:/tmp/registro-ca.crt .)
 ```
 
@@ -54,22 +54,43 @@ Caddy prenderà un certificato pubblico da solo.
 
 - Ogni notte alle 02:30 (`registro-backup.timer`) viene creata in `/var/lib/registro-anomalie/backup`
   una copia **cifrata con la stessa chiave** e **verificata** (`integrity_check`); se ne tengono 30.
-- Seconda copia su chiavetta USB (consigliata): crea `/etc/registro-anomalie/backup.env` con
-  `REGISTRO_BACKUP_COPY_DIR=/media/backup` (chiavetta montata in modo stabile, es. via `/etc/fstab`
-  con `nofail`). Se la chiavetta manca, il backup locale si fa comunque e il log lo segnala.
+- Seconda copia su chiavetta USB (consigliata). Pi OS Lite non monta le chiavette da solo:
+  1. inserisci la chiavetta e trova il suo UUID con `lsblk -f` (es. `sda1  vfat  ...  1A2B-3C4D`);
+  2. `sudo mkdir -p /media/backup` e aggiungi a `/etc/fstab` la riga
+     `UUID=1A2B-3C4D /media/backup vfat nofail,x-systemd.device-timeout=5,uid=registro,gid=registro,umask=077 0 0`;
+  3. `sudo systemctl daemon-reload && sudo mount /media/backup`;
+  4. crea `/etc/registro-anomalie/backup.env` con `REGISTRO_BACKUP_COPY_DIR=/media/backup`.
+
+  Se la chiavetta manca, il backup locale si fa comunque e il log lo segnala. Ogni copia viene
+  verificata prima di sostituire quelle vecchie.
+- Copiare la chiave a mano su una chiavetta: `lsblk -f` per trovarla, `sudo mount /dev/sda1 /mnt`,
+  `sudo cp /etc/registro-anomalie/db.key /mnt/registro-db.key`, `sync`, `sudo umount /mnt`.
 - Backup manuale: `sudo systemctl start registro-backup` · stato: `systemctl list-timers registro-backup`
   · esito: `journalctl -u registro-backup -n 20`.
-- Verifica di una copia: `sudo registro-cli check /var/lib/registro-anomalie/backup/registro-AAAAMMGG-hhmmss.db`
+- Verifica di una copia (percorso assoluto): `sudo registro-cli check /var/lib/registro-anomalie/backup/registro-AAAAMMGG-hhmmss.db`
 
-**Ripristino** (es. dopo la rottura della scheda SD): reinstalla come al punto 2, poi
+**Ripristino** (es. dopo la rottura della scheda SD). L'ordine conta: la chiave vecchia va rimessa
+**prima** di `install.sh`, altrimenti ne verrebbe creata una nuova che non apre i backup.
+Non sovrascrivere mai la chiave conservata sulla chiavetta.
 
 ```bash
+# 1. sistema pulito + clone come al punto 2 (senza lanciare ancora install.sh), poi:
+sudo mkdir -p /etc/registro-anomalie
+sudo install -m 0400 /media/<chiavetta>/registro-db.key /etc/registro-anomalie/db.key
+# (se li avevi, rimetti anche /etc/registro-anomalie/backup.env e registro.env)
+# 2. installa: trova la chiave esistente e la usa
+sudo /opt/registro-anomalie/deploy/install.sh registro.local
+# 3. rimetti il database dal backup
 sudo systemctl stop registro-anomalie
-sudo install -m 0400 -o registro -g registro /media/<chiavetta>/registro-db.key /etc/registro-anomalie/db.key
 sudo rm -f /var/lib/registro-anomalie/registro.db-wal /var/lib/registro-anomalie/registro.db-shm
-sudo install -m 0600 -o registro -g registro <copia>.db /var/lib/registro-anomalie/registro.db
-sudo registro-cli check && sudo systemctl start registro-anomalie
+sudo install -m 0600 -o registro -g registro /percorso/assoluto/copia.db /var/lib/registro-anomalie/registro.db
+sudo registro-cli check /var/lib/registro-anomalie/registro.db
+sudo registro-cli migrate
+sudo systemctl start registro-anomalie
 ```
+
+Su un sistema nuovo Caddy crea una **nuova CA**: reinstalla `registro-ca.crt` sui PC (punto 3).
+Per via di HSTS il browser non permette di ignorare l'avviso finché il nuovo certificato non è installato.
 
 ## 5. Aggiornare
 

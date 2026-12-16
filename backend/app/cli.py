@@ -91,6 +91,9 @@ def cmd_backup(args) -> int:
     """Copia a caldo con l'API di backup di SQLite: la copia resta cifrata con la stessa chiave."""
     settings = Settings.from_env()
     settings.validate()
+    if not Path(settings.db_path).is_file():
+        print(f"Database non trovato: {settings.db_path}", file=sys.stderr)
+        return 1
     dest_dir = Path(args.dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(dest_dir, 0o700)
@@ -119,7 +122,7 @@ def cmd_backup(args) -> int:
         return 1
     os.chmod(tmp, 0o600)
     tmp.rename(final)
-    olds = sorted(dest_dir.glob("registro-*.db"))
+    olds = sorted(dest_dir.glob("registro-*.db"), key=lambda p: p.stat().st_mtime)
     for old in olds[: max(0, len(olds) - args.keep)]:
         old.unlink()
     print(f"Backup creato e verificato: {final}")
@@ -130,6 +133,9 @@ def cmd_check(args) -> int:
     settings = Settings.from_env()
     settings.validate()
     path = args.file or settings.db_path
+    if not Path(path).is_file():
+        print(f"File non trovato: {path} (usa un percorso assoluto)", file=sys.stderr)
+        return 1
     try:
         res = _check_file(path, settings.db_key)
     except WrongKeyError as exc:

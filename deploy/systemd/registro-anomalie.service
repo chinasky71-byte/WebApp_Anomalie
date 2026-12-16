@@ -22,7 +22,7 @@ TimeoutStopSec=20
 # Risorse: l'applicazione usa ~100 MB; un tetto evita che un problema blocchi il Raspberry Pi
 MemoryHigh=400M
 MemoryMax=600M
-TasksMax=64
+TasksMax=128
 
 # Isolamento
 UMask=0077
