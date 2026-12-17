@@ -1,0 +1,20 @@
+
+# Modalità DDNS (fase di test): nome pubblico gratuito (es. No-IP *.ddns.net o DuckDNS) che punta
+# all'IP del router, porta 443 inoltrata al Pi. Certificato pubblico Let's Encrypt ottenuto e
+# rinnovato da Caddy. La sfida ACME è scelta da accesso-remoto.sh:
+#   tls-alpn-01 -> serve solo la porta 443 aperta (predefinita);
+#   http-01     -> serve anche la porta 80 (obbligatoria con il filtro per paese, perché i server
+#                  di Let's Encrypt verificano dall'estero).
+@@HOST_PUBBLICO@@ {
+	tls {
+		issuer acme {
+@@ACME_OPZIONI@@
+		}
+	}
+	import registro_base
+	# lo schema delle API non serve a chi arriva da Internet
+	respond /api/openapi.json 404
+	reverse_proxy 127.0.0.1:8000 {
+		import registro_upstream
+	}
+}

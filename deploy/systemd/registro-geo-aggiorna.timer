@@ -1,0 +1,10 @@
+[Unit]
+Description=Registro Anomalie - aggiornamento settimanale elenchi IP per paese
+
+[Timer]
+OnCalendar=Sun 04:15
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

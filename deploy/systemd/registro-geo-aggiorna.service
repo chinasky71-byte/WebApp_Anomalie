@@ -1,0 +1,9 @@
+[Unit]
+Description=Registro Anomalie - aggiornamento settimanale elenchi IP per paese
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/registro-anomalie/deploy/geo-filtro.sh aggiorna
+MemoryMax=128M

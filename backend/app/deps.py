@@ -39,7 +39,7 @@ def get_passwords(request: Request) -> Passwords:
 
 
 def client_ip(request: Request) -> str:
-    # Dietro Caddy, Uvicorn va avviato con --proxy-headers --forwarded-allow-ips=127.0.0.1
+    # Uvicorn (app.cli serve) applica X-Forwarded-For solo se la richiesta arriva da Caddy (127.0.0.1)
     return request.client.host if request.client else "sconosciuto"
 
 

@@ -1,0 +1,13 @@
+# fail2ban: impostazioni generali (installato da deploy/accesso-remoto.sh, resta anche se si
+# torna alla rete locale o a Cloudflare, quando la regola del Registro viene tolta).
+
+[DEFAULT]
+# la rete dell'ufficio non viene mai bloccata
+ignoreip = 127.0.0.1/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
+banaction = nftables
+banaction_allports = nftables[type=allports]
+
+[sshd]
+# Raspberry Pi OS non ha /var/log/auth.log: senza questa riga fail2ban non parte.
+# SSH non va comunque mai inoltrato dal router.
+backend = systemd

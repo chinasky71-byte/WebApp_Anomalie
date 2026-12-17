@@ -1,0 +1,16 @@
+
+# Modalità Cloudflare Tunnel (produzione): nessuna porta aperta sul router. cloudflared (sul Pi)
+# riceve il traffico già filtrato da Cloudflare Access e lo consegna qui, in chiaro ma solo su
+# 127.0.0.1: l'HTTPS verso i browser lo fa Cloudflare con il suo certificato.
+http://:8080 {
+	bind 127.0.0.1
+	import registro_base
+	respond /api/openapi.json 404
+	reverse_proxy 127.0.0.1:8000 {
+		import registro_upstream
+		# L'IP reale del visitatore lo dà Cloudflare in Cf-Connecting-Ip: si riscrive X-Forwarded-For
+		# con quel solo valore (Uvicorn si fida solo di 127.0.0.1). Il browser è in HTTPS.
+		header_up X-Forwarded-For {http.request.header.Cf-Connecting-Ip}
+		header_up X-Forwarded-Proto https
+	}
+}

@@ -1,0 +1,16 @@
+# Filtro per paese sulla porta 443 (solo modalità DDNS con GEO impostato in accesso.env)
+[Unit]
+Description=Registro Anomalie - filtro per paese (nftables)
+Wants=network-online.target
+After=network-online.target nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/registro-anomalie/deploy/geo-filtro.sh avvio
+ExecReload=/opt/registro-anomalie/deploy/geo-filtro.sh aggiorna
+ExecStop=/opt/registro-anomalie/deploy/geo-filtro.sh rimuovi
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

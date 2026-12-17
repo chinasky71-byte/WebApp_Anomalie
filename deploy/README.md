@@ -22,7 +22,8 @@ sudo registro-cli create-admin admin --display-name "Nome Cognome"
 
 `install.sh` crea l'utente di servizio `registro`, la **chiave del database** in
 `/etc/registro-anomalie/db.key` (solo la prima volta), l'ambiente Python, applica le migrazioni,
-installa i servizi systemd e configura Caddy per `https://registro.local`.
+installa i servizi systemd e configura Caddy per `https://registro.local` (più l'eventuale accesso
+da Internet già scelto, vedi [ACCESSO-REMOTO.md](ACCESSO-REMOTO.md)).
 
 > **La chiave è tutto.** Senza `/etc/registro-anomalie/db.key` il database e i backup sono illeggibili.
 > Subito dopo l'installazione copiala su una chiavetta USB da custodire **lontano dal Pi**:
@@ -47,8 +48,13 @@ sudo install -m 0644 /var/lib/caddy/.local/share/caddy/pki/authorities/local/roo
 - **macOS**: doppio clic → Portachiavi *Sistema* → apri il certificato → *Fidati sempre*.
 
 Se i PC non risolvono `registro.local`, usa l'IP fisso: `sudo /opt/registro-anomalie/deploy/install.sh 192.168.1.50`.
-Con un dominio vero che punta al Pi, togli la riga `tls internal` da `/etc/caddy/Caddyfile`:
-Caddy prenderà un certificato pubblico da solo.
+`/etc/caddy/Caddyfile` è generato da `deploy/accesso-remoto.sh`: non modificarlo a mano.
+
+## 3 bis. Accesso dalle sedi distaccate (Internet)
+
+Due modalità pronte, selezionabili con un comando: **DDNS** con Let's Encrypt per la fase di test,
+**Cloudflare Tunnel + Access** per la produzione. Guida passo passo, compresi i passaggi su router
+e DNS: [ACCESSO-REMOTO.md](ACCESSO-REMOTO.md).
 
 ## 4. Backup e ripristino
 
@@ -119,4 +125,7 @@ Le migrazioni del database si applicano da sole; chiave, dati e impostazioni res
   per richiesta). Cookie `__Host-` Secure/HttpOnly/SameSite=Strict, CSRF, limite ai tentativi di login,
   password Argon2id, CSP rigida.
 - Consigliato: `sudo apt install unattended-upgrades` per gli aggiornamenti di sicurezza automatici e un
-  firewall che lasci aperte solo le porte 22, 80, 443 (`sudo apt install ufw && sudo ufw allow 22,80,443/tcp && sudo ufw enable`).
+  firewall che lasci aperte solo le porte 80 e 443, e SSH solo dalla rete locale:
+  `sudo apt install ufw && sudo ufw allow 80,443/tcp && sudo ufw allow from 192.168.0.0/16 to any port 22 proto tcp && sudo ufw enable`
+  (adatta `192.168.0.0/16` alla rete dell'ufficio; con la modalità Cloudflare la 80 e la 443 servono solo alla rete locale).
+- Accesso da Internet: protezioni aggiuntive (fail2ban, filtro per paese, Cloudflare Access) in [ACCESSO-REMOTO.md](ACCESSO-REMOTO.md).

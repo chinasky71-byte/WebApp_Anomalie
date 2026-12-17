@@ -1,0 +1,10 @@
+
+# Rete locale: certificato della CA interna di Caddy (i PC dell'ufficio devono fidarsi della
+# radice, vedi deploy/README.md punto 3). Sempre attivo, in tutte le modalità.
+@@HOST_LAN@@ {
+	tls internal
+	import registro_base
+	reverse_proxy 127.0.0.1:8000 {
+		import registro_upstream
+	}
+}

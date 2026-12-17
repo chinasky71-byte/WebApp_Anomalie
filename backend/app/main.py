@@ -1,6 +1,8 @@
 """Applicazione FastAPI: un solo processo che serve le API (e, dalla Fase 2, il frontend)."""
 from __future__ import annotations
 
+import logging
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -37,9 +39,21 @@ def _origin_allowed(request: Request, settings: Settings) -> bool:
     return bool(host) and urlsplit(origin).netloc.lower() == host.lower()
 
 
+def _setup_security_log() -> None:
+    """Righe «registro.sicurezza» su stderr (journal di systemd), lette da fail2ban."""
+    log = logging.getLogger("registro.sicurezza")
+    if not log.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(levelname)s registro.sicurezza: %(message)s"))
+        log.addHandler(handler)
+        log.setLevel(logging.INFO)
+        log.propagate = False
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.validate()
+    _setup_security_log()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

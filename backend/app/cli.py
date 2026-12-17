@@ -145,6 +145,11 @@ def cmd_check(args) -> int:
     return 0 if res == "ok" else 1
 
 
+# Unico proxy fidato: Caddy sulla stessa macchina. Caddy riscrive X-Forwarded-For con l'IP reale
+# del client (in modalità Cloudflare Tunnel lo prende da Cf-Connecting-Ip), vedi deploy/caddy/.
+TRUSTED_PROXIES = "127.0.0.1"
+
+
 def cmd_serve(args) -> int:
     import uvicorn
 
@@ -155,7 +160,7 @@ def cmd_serve(args) -> int:
         port=args.port,
         workers=1,
         proxy_headers=True,
-        forwarded_allow_ips="127.0.0.1",
+        forwarded_allow_ips=TRUSTED_PROXIES,
         server_header=False,
         log_level="info",
         # 3 operatori + 1 amministratore: un tetto basso protegge la RAM del Raspberry Pi

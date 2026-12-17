@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -18,6 +19,10 @@ from ..security import (
 )
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+# Riga nel journal per ogni accesso fallito o bloccato: la legge fail2ban (deploy/fail2ban).
+# L'IP è il primo e unico dato variabile della riga, così il nome utente non può falsarlo.
+seclog = logging.getLogger("registro.sicurezza")
 
 
 class LoginIn(BaseModel):
@@ -68,6 +73,7 @@ def login(body: LoginIn, request: Request, response: Response,
         if wait > 0:
             audit.log(conn, "login_bloccato", username=username[:60], ip=ip)
     if wait > 0:
+        seclog.warning("login bloccato ip=%s", ip)
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Troppi tentativi falliti: riprova tra {max(1, round(wait / 60))} minuti",
@@ -89,6 +95,7 @@ def login(body: LoginIn, request: Request, response: Response,
         with db.tx() as conn:
             record_login_attempt(conn, username, ip, success=False)
             audit.log(conn, "login_fallito", username=username[:60], ip=ip)
+        seclog.warning("login fallito ip=%s", ip)
         if settings.login_fail_delay_seconds:
             time.sleep(settings.login_fail_delay_seconds)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Nome utente o password non corretti")

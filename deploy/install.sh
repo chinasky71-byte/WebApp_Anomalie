@@ -8,7 +8,9 @@
 # applica le migrazioni del database e riavvia il servizio.
 set -euo pipefail
 
-HOST="${1:-${REGISTRO_HOST:-registro.local}}"
+# nome in rete locale: argomento, altrimenti quello già salvato, altrimenti registro.local
+SAVED_HOST=$(sed -n 's/^HOST_LAN=//p' /etc/registro-anomalie/accesso.env 2>/dev/null | tail -n1 || true)
+HOST="${1:-${SAVED_HOST:-${REGISTRO_HOST:-registro.local}}}"
 APP=/opt/registro-anomalie
 DATA=/var/lib/registro-anomalie
 ETC=/etc/registro-anomalie
@@ -29,7 +31,7 @@ fi
 
 echo "==> Pacchetti di sistema"
 apt-get update -qq
-apt-get install -y -qq python3 python3-venv python3-pip caddy curl >/dev/null
+apt-get install -y -qq python3 python3-venv python3-pip caddy curl nftables >/dev/null
 PY=$(command -v python3)
 "$PY" -c 'import sys; assert sys.version_info >= (3, 11), sys.version' \
   || { echo "Serve Python 3.11 o più recente" >&2; exit 1; }
@@ -62,7 +64,7 @@ if [ ! -x "$APP/.venv/bin/python" ]; then "$PY" -m venv "$APP/.venv"; fi
 chown -R root:root "$APP"
 # il codice e l'ambiente Python devono essere leggibili dall'utente di servizio
 chmod -R u=rwX,go=rX "$APP"
-chmod 0755 "$APP/deploy/backup.sh"
+chmod 0755 "$APP"/deploy/*.sh
 
 echo "==> Comando di amministrazione /usr/local/bin/registro-cli"
 cat > /usr/local/bin/registro-cli <<CLI
@@ -85,22 +87,10 @@ systemctl daemon-reload
 systemctl enable --now registro-anomalie.service registro-backup.timer >/dev/null
 systemctl restart registro-anomalie.service
 
-echo "==> Caddy (HTTPS) per https://$HOST"
-install -m 0644 "$APP/deploy/Caddyfile" /etc/caddy/Caddyfile
-if grep -q '^REGISTRO_HOST=' /etc/default/caddy 2>/dev/null; then
-  sed -i "s/^REGISTRO_HOST=.*/REGISTRO_HOST=$HOST/" /etc/default/caddy
-else
-  echo "REGISTRO_HOST=$HOST" >> /etc/default/caddy
-fi
-mkdir -p /etc/systemd/system/caddy.service.d
-cat > /etc/systemd/system/caddy.service.d/registro.conf <<'DROPIN'
-[Service]
-EnvironmentFile=-/etc/default/caddy
-DROPIN
-install -d -o caddy -g caddy /var/log/caddy
-systemctl daemon-reload
-systemctl enable caddy >/dev/null
-systemctl restart caddy
+echo "==> HTTPS per https://$HOST e accesso da Internet (deploy/ACCESSO-REMOTO.md)"
+# Il Caddyfile lo genera accesso-remoto.sh secondo la modalità salvata (rete locale, DDNS o
+# Cloudflare Tunnel): un aggiornamento non cambia la modalità scelta.
+"$APP/deploy/accesso-remoto.sh" applica "$HOST"
 
 OK=0
 for _ in $(seq 1 40); do

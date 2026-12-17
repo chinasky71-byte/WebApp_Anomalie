@@ -1,0 +1,24 @@
+# Aggiornamento del nome DDNS dall'IP pubblico (solo modalità DDNS, se il router non lo fa da sé)
+[Unit]
+Description=Registro Anomalie - aggiornamento DDNS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/registro-anomalie/deploy/ddns-aggiorna.sh
+EnvironmentFile=/etc/registro-anomalie/ddns.env
+DynamicUser=yes
+StateDirectory=registro-ddns
+MemoryMax=64M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native

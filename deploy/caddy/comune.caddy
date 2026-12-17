@@ -1,0 +1,35 @@
+# Caddy davanti al Registro Anomalie: parti comuni a tutte le modalità di accesso.
+#
+# /etc/caddy/Caddyfile NON va modificato a mano: lo genera deploy/accesso-remoto.sh unendo
+# questo file con lan.caddy e, se scelto, ddns.caddy oppure cloudflare.caddy.
+# I segnaposto @@...@@ vengono sostituiti dallo script con valori già validati.
+{
+	# la CA interna (rete locale) non va installata nel sistema del Pi (Caddy gira senza privilegi)
+	skip_install_trust
+}
+
+# Compressione, limite sulle richieste, intestazioni e log: uguali per ogni sito
+(registro_base) {
+	encode zstd gzip
+	request_body {
+		max_size 2MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	log {
+		output file /var/log/caddy/registro.log {
+			roll_size 5MiB
+			roll_keep 5
+		}
+	}
+}
+
+# Opzioni del collegamento verso l'applicazione (Uvicorn su 127.0.0.1:8000)
+(registro_upstream) {
+	# connessioni inattive chiuse prima di Uvicorn (keep-alive 10 s): niente 502 sporadici
+	transport http {
+		keepalive 5s
+	}
+}

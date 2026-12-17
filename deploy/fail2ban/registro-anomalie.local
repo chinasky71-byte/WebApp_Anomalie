@@ -1,0 +1,15 @@
+# fail2ban per il Registro Anomalie esposto con DDNS (installato da deploy/accesso-remoto.sh).
+# L'app blocca già 5 tentativi falliti in 15 minuti per utente e per IP; fail2ban in più chiude
+# l'IP a livello di firewall (porte 80 e 443) dopo 10 tentativi, per 1 ora che cresce se recidivo.
+
+[registro-login]
+enabled = true
+filter = registro-login
+backend = systemd
+journalmatch = _SYSTEMD_UNIT=registro-anomalie.service
+port = http,https
+maxretry = 10
+findtime = 15m
+bantime = 1h
+bantime.increment = true
+bantime.maxtime = 1w
