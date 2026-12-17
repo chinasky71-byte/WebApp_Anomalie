@@ -14,6 +14,19 @@ js/admin.js     pagine dell'amministratore: invii ed export, utenti, causali, em
 fonts/          Inter e Carlito (latin, woff2), licenza SIL OFL 1.1: nessuna richiesta a server esterni
 ```
 
+## Cache del browser
+
+Il backend (`backend/app/frontend.py`) riscrive i riferimenti relativi di `index.html` in
+`/v/<versione>/...`, dove la versione è un'impronta del contenuto di questa cartella:
+
+- `index.html`: `Cache-Control: no-cache` + `ETag`, a ogni apertura una sola richiesta (304 se uguale);
+- JS, CSS e font sotto `/v/<versione>/`: `max-age` un anno + `immutable`, nessuna richiesta;
+- dopo un aggiornamento (anche senza riavvio) cambia la versione, quindi gli URL: il browser scarica
+  subito i file nuovi, senza svuotare la cache.
+
+Nei file usare sempre percorsi **relativi** (`./api.js`, `../fonts/...`, `href="css/app.css"`), così
+restano sotto lo stesso prefisso versionato.
+
 ## Comportamento della griglia
 
 - Una riga si salva da sola quando il cursore passa a un'altra riga, con **Ctrl+S** o con «Salva riga»,

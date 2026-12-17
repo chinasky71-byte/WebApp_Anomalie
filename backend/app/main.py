@@ -10,10 +10,10 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 
 from .config import Settings
 from .db import Database
+from .frontend import mount_frontend
 from .routers import admin, anomalie, auth, causali, invii
 from .security import Passwords
 
@@ -96,7 +96,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.url.path.startswith("/api/"):
             h["Cache-Control"] = "no-store"
         else:
-            # file statici: il browser ricontrolla sempre (ETag), così un aggiornamento arriva subito
+            # index.html e URL senza versione: il browser ricontrolla sempre (ETag, risposta 304);
+            # i file sotto /v/<versione>/ hanno già la loro cache lunga (vedi frontend.py)
             h.setdefault("Cache-Control", "no-cache")
         return response
 
@@ -124,6 +125,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Frontend statico (Fase 2): servito dallo stesso processo se presente
     if FRONTEND_DIR.is_dir():
-        app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
+        app.state.frontend = mount_frontend(app, FRONTEND_DIR)
 
     return app
