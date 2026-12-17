@@ -11,8 +11,14 @@
 # Compressione, limite sulle richieste, intestazioni e log: uguali per ogni sito
 (registro_base) {
 	encode zstd gzip
-	request_body {
+	# 2 MB per tutto, tranne il caricamento delle scansioni (al massimo 20 MB, vedi backend/app/scansioni.py)
+	@registro_body_std not path /api/allegati
+	request_body @registro_body_std {
 		max_size 2MB
+	}
+	@registro_body_scan path /api/allegati
+	request_body @registro_body_scan {
+		max_size 21MB
 	}
 	header {
 		Strict-Transport-Security "max-age=31536000"

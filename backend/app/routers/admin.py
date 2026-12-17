@@ -130,6 +130,8 @@ class UserUpdate(BaseModel):
     display_name: Optional[str] = Field(None, min_length=1, max_length=60)
     role: Optional[Literal["operatore", "admin"]] = None
     active: Optional[bool] = None
+    scansioni: Optional[bool] = None
+    scansioni_file_unico: Optional[bool] = None
 
 
 class PasswordReset(BaseModel):
@@ -142,6 +144,7 @@ def _user_out(r) -> dict:
         "id": r["id"], "username": r["username"], "display_name": r["display_name"],
         "role": r["role"], "active": bool(r["active"]),
         "must_change_password": bool(r["must_change_password"]),
+        "scansioni": bool(r["scansioni"]), "scansioni_file_unico": bool(r["scansioni_file_unico"]),
         "created_at": r["created_at"], "updated_at": r["updated_at"], "last_login_at": r["last_login_at"],
     }
 
@@ -200,8 +203,9 @@ def update_user(user_id: int, body: UserUpdate, request: Request,
                                 detail="Deve restare almeno un amministratore attivo")
         if not changes:
             return before
-        if "active" in changes:
-            changes["active"] = 1 if changes["active"] else 0
+        for flag in ("active", "scansioni", "scansioni_file_unico"):
+            if flag in changes:
+                changes[flag] = 1 if changes[flag] else 0
         changes["updated_at"] = utcnow()
         sets = ", ".join(f"{k} = ?" for k in changes)
         try:

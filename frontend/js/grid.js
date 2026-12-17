@@ -1,5 +1,6 @@
 // Griglia di inserimento stile Excel (comportamento del mockup approvato), collegata alle API.
 import { get, post, put, ApiError } from './api.js';
+import { Scansioni, ATT_KEYS, fmtBytes } from './scansioni.js';
 import {
   FIELDS, NUM_FIELDS, LBL, API_TO_GRID, GRID_TO_API, validate, sanitize, isEmpty, isQuietError,
 } from './rules.js';
@@ -48,6 +49,7 @@ export class Grid {
     this.prefs = Object.assign({ proto: true, riv: true, note: true, compatta: false }, this.loadPrefs());
     this.panelKey = PANEL_KEY + (user && user.id != null ? user.id : 'x');
     this.panelOn = this.loadPanel();
+    this.scan = new Scansioni(this);
     this.bind();
     this.applyPrefs();
     this.applyPanel();
@@ -170,6 +172,7 @@ export class Grid {
     return {
       key: ++keySeq, id: a.id, status: a.status, row_version: a.row_version, f,
       dirty: false, showErr: false, serverErrs: {}, saving: false, editSeq: 0, pending: false,
+      al: { o: a.allegato || null, r: a.r_allegato || null }, alTolto: { o: false, r: false },
       adminNote: a.status === 'da_correggere' ? (a.correction_note || '') : '',
       by: a.created_by ? a.created_by.display_name : '', createdAt: a.created_at, updatedAt: a.updated_at,
       proto: {
@@ -184,6 +187,7 @@ export class Grid {
     FIELDS.forEach(k => { f[k] = ''; });
     return {
       key: ++keySeq, id: null, status: 'bozza', row_version: 0, f, dirty: false, showErr: false,
+      al: { o: null, r: null }, alTolto: { o: false, r: false },
       serverErrs: {}, saving: false, editSeq: 0, pending: false, adminNote: '', by: this.user.display_name,
       createdAt: null, updatedAt: null, proto: { sent: false },
     };
@@ -195,6 +199,8 @@ export class Grid {
     const c = this.causAll.get(String(r.f.caus));
     if (!c || c.value_kind === 'none') out.causale_value = '';
     out.causale_id = r.f.caus ? Number(r.f.caus) : null;
+    out.allegato_id = r.al.o ? r.al.o.id : null;
+    out.r_allegato_id = r.al.r ? r.al.r.id : null;
     if (r.id != null) out.row_version = r.row_version;
     return out;
   }
@@ -321,7 +327,7 @@ export class Grid {
     tr.appendChild(inp('o_prod', '', { maxlength: '60', 'aria-label': 'Descrizione prodotto', autocomplete: 'off' }));
     tr.appendChild(sel('o_um', UM, 'Unità di misura'));
     tr.appendChild(inp('o_qta', 'right', { inputmode: 'decimal', maxlength: '14', 'aria-label': 'Quantità', autocomplete: 'off' }));
-    const pr = ro('p-y', 'Numerato dal sistema all\'invio'); tr.appendChild(pr);
+    const pr = this.scan.cell('o'); tr.appendChild(pr);
     const sep = document.createElement('td'); sep.className = 'sep'; tr.appendChild(sep);
     // Rivendita T–AA
     const riv = [
@@ -335,7 +341,7 @@ export class Grid {
       inp('r_sconto', 'right', { inputmode: 'decimal', maxlength: '6', placeholder: '%', 'aria-label': 'Sconto rivendita in percentuale', autocomplete: 'off' }),
     ];
     riv.forEach(td => { td.classList.add('b-riv'); tr.appendChild(td); });
-    const pra = ro('b-riv p-y', 'Numerato dal sistema all\'invio'); tr.appendChild(pra);
+    const pra = this.scan.cell('r'); pra.classList.add('b-riv'); tr.appendChild(pra);
     // Note e DDT AC–AE
     const notes = [
       inp('note', 'left note', { maxlength: '200', 'aria-label': 'Altre note', autocomplete: 'off' }),
@@ -346,6 +352,7 @@ export class Grid {
 
     const cells = {};
     tr.querySelectorAll('[data-f]').forEach(el => { cells[el.dataset.f] = el; });
+    // i pulsanti degli allegati non sono campi di testo: si aggiornano in scan.update()
     r.dom = { tr, n, chip, pa, pb, pc, pe, pf, pg, pr, pra, cells, cspan, cunit, csel };
     r.causHtml = csel.innerHTML;
     return tr;
@@ -374,6 +381,9 @@ export class Grid {
 
   rowErrors(r) {
     const errs = validate(r.f, this.causAll);
+    if (r.al && r.al.r && !String(r.f.r_cod || '').trim() && !String(r.f.r_den || '').trim()) {
+      errs.r_all = 'Allegato della rivendita senza rivendita: compila il cliente della rivendita o togli il file';
+    }
     Object.keys(r.serverErrs).forEach(k => { errs[API_TO_GRID[k] || k] = r.serverErrs[k]; });
     return errs;
   }
@@ -412,8 +422,7 @@ export class Grid {
     d.pe.textContent = p.sent && p.sett != null ? String(p.sett) : '';
     d.pf.textContent = p.sent && p.mese != null ? String(p.mese) : '';
     d.pg.textContent = p.agente || '—';
-    d.pr.textContent = p.sent && p.allp != null ? String(p.allp) : '';
-    d.pra.textContent = p.sent && p.allr != null ? String(p.allr) : '';
+    this.scan.update(r, i);
     // Causale
     const html = this.causOptions(r);
     if (html !== r.causHtml) { d.csel.innerHTML = html; r.causHtml = html; }
@@ -456,6 +465,9 @@ export class Grid {
     $('c-val').textContent = String(val);
     $('c-cor').textContent = String(cor);
     $('c-inc').textContent = String(inc);
+    const senza = this.rows.filter(r => r.id != null && this.scan.missing(r).length).length;
+    $('c-scan').textContent = String(senza);
+    $('c-scan-w').hidden = !this.scan.warn();
   }
 
   renderDetail() {
@@ -487,6 +499,7 @@ export class Grid {
     note.hidden = !r.adminNote;
     $('det-note-text').textContent = r.adminNote || '';
     const empty = r.id == null && isEmpty(r.f);
+    this.scan.detail(r, empty);
     const list = Object.keys(r._errs || {});
     errsEl.textContent = '';
     if (list.length && !empty) {
@@ -524,9 +537,11 @@ export class Grid {
     const r = this.rows[i];
     if (!r || this.locked(r)) return;
     const prevKind = (this.causAll.get(String(r.f.caus)) || {}).value_kind;
+    const old = r.f[f];
     r.f[f] = v;
     r.dirty = true;
     r.editSeq++;
+    this.scan.onFieldChange(r, f, old);
     if (r.serverErrs[GRID_TO_API[f] || f]) delete r.serverErrs[GRID_TO_API[f] || f];
     if (f === 'caus') {
       const c = this.causAll.get(String(v));
@@ -598,7 +613,11 @@ export class Grid {
     const i = +el.dataset.i;
     const isIns = e.key === 'Insert';
     if (isIns && e.shiftKey && e.ctrlKey) { e.preventDefault(); this.copyRow(i); return; }
-    if ((isIns && e.shiftKey) || (e.ctrlKey && e.key === '\'')) { e.preventDefault(); this.copyCell(i, f, el); return; }
+    if ((isIns && e.shiftKey) || (e.ctrlKey && e.key === '\'')) {
+      e.preventDefault();
+      if (ATT_KEYS[f]) this.scan.copyFromAbove(i, ATT_KEYS[f]); else this.copyCell(i, f, el);
+      return;
+    }
     if (e.ctrlKey && (e.key === 's' || e.key === 'S')) { e.preventDefault(); this.commit(i, true); return; }
     const nav = el.tagName !== 'SELECT' && el.type !== 'date';
     if (e.key === 'Enter' || (nav && e.key === 'ArrowDown')) { e.preventDefault(); this.move(i, i + 1, f); return; }
@@ -634,6 +653,9 @@ export class Grid {
     const src = this.rows[i - 1];
     FIELDS.forEach(f => { r.f[f] = src.f[f]; });
     if (src.f.caus && !this.caus.has(String(src.f.caus))) { r.f.caus = ''; r.f.cval = ''; }
+    // la scansione non si copia qui: al salvataggio la riga usa quella di una riga con lo stesso
+    // documento (vedi scan.autoShare), così cambiando il numero di documento non resta quella sbagliata
+    r.al = { o: null, r: null }; r.alTolto = { o: false, r: false };
     r.dirty = true; r.editSeq++; r.serverErrs = {};
     this.updateRow(i);
     this.renderCounts();
@@ -756,7 +778,10 @@ export class Grid {
       return explicit;
     }
     if (r.saving) { r.pending = true; return true; }
+    this.scan.autoShare(i);
     const errs = validate(r.f, this.causAll);
+    const rAll = this.rowErrors(r).r_all;
+    if (rAll) errs.r_all = rAll;
     const n = Object.keys(errs).length;
     if (n) {
       r.showErr = true;
@@ -785,11 +810,17 @@ export class Grid {
       r.adminNote = fresh.adminNote; r.by = fresh.by; r.createdAt = fresh.createdAt; r.updatedAt = fresh.updatedAt;
       r.proto = fresh.proto;
       r.serverErrs = {};
-      if (r.editSeq === seq) { r.f = fresh.f; r.dirty = false; r.showErr = false; }
+      if (r.editSeq === seq) { r.f = fresh.f; r.al = fresh.al; r.dirty = false; r.showErr = false; }
       const t = hhmm(new Date());
       this.onSaveTime(t);
       const j = idx();
-      if (j >= 0) this.setMsg('Riga ' + (j + 1) + (wasCorr ? ' corretta e rimandata all\'amministratore' : ' salvata alle ' + t + ' · in attesa di validazione') + '.', 'ok');
+      if (j >= 0) {
+        const miss = this.scan.missing(r);
+        this.setMsg('Riga ' + (j + 1) + (wasCorr ? ' corretta e rimandata all\'amministratore' : ' salvata alle ' + t + ' · in attesa di validazione')
+          + (r._shared ? ' · ' + r._shared : '')
+          + (miss.length ? ' · Attenzione: manca la scansione ' + miss.join(' e ') + '.' : '.'), miss.length ? 'info' : 'ok');
+        r._shared = '';
+      }
     } catch (err) {
       r.pending = false;
       await this.handleSaveError(r, err, idx);
@@ -825,7 +856,7 @@ export class Grid {
         proto: fresh.proto, updatedAt: fresh.updatedAt });
       if (this.locked(r)) {
         // ormai validata o inviata: valgono i dati del server
-        Object.assign(r, { f: fresh.f, dirty: false, showErr: false, serverErrs: {} });
+        Object.assign(r, { f: fresh.f, al: fresh.al, dirty: false, showErr: false, serverErrs: {} });
         this.setMsg(n() + ' non salvata: nel frattempo è stata ' + (r.status === 'inviata' ? 'inviata' : 'validata') + ' dall\'amministratore. Ora mostra i dati registrati.', 'err');
         return;
       }

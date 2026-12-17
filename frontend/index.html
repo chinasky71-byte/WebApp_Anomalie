@@ -163,7 +163,7 @@
             <th scope="col" class="w124"><span class="L">P</span>Descrizione Prodotto *</th>
             <th scope="col" class="w62"><span class="L">Q</span>U.M. *</th>
             <th scope="col" class="w84"><span class="L">Q</span>Q.ta *</th>
-            <th scope="col" class="w48 h-small"><span class="L">R</span>Allegato PTF</th>
+            <th scope="col" class="w62 h-small" title="Scansione del documento annotato: clic sulla cella o trascina il file (JPG, PNG, HEIC, PDF)"><span class="L">R</span>Allegato PTF</th>
             <th scope="col" class="sep" aria-label="Separatore"></th>
             <th scope="col" class="b-riv w80" title="Obbligatorio con la causale «Richiesta rivendita ad altro cliente»"><span class="L">T</span>Codice Cliente †</th>
             <th scope="col" class="b-riv w180" title="Obbligatorio con la causale «Richiesta rivendita ad altro cliente»"><span class="L">U</span>Denominazione Cliente †</th>
@@ -173,7 +173,7 @@
             <th scope="col" class="b-riv w84"><span class="L">X</span>Quantità †</th>
             <th scope="col" class="b-riv w76"><span class="L">Y</span>Prezzo € †</th>
             <th scope="col" class="b-riv w70"><span class="L">Z</span>Sconto %</th>
-            <th scope="col" class="b-riv w48 h-small"><span class="L">AA</span>allegati</th>
+            <th scope="col" class="b-riv w62 h-small" title="Scansione del documento di rivendita (file distinto)"><span class="L">AA</span>allegati</th>
             <th scope="col" class="b-note w170 h-note"><span class="L">AC</span>Altre note</th>
             <th scope="col" class="b-note w110 h-camb"><span class="L">AD</span>N° DDT RIVENDITA</th>
             <th scope="col" class="b-note w120 h-camb b"><span class="L">AE</span>COPIA DDT RIVENDITA FIRMATO</th>
@@ -202,6 +202,7 @@
           <p id="det-meta" class="meta">Clicca una cella della griglia.</p>
           <div id="det-note" class="adm-note" hidden><strong>Nota dell'amministratore:</strong> <span id="det-note-text"></span></div>
           <ul id="det-errs" class="errs" hidden></ul>
+          <p id="det-scan" class="scanline" hidden></p>
           <p id="det-ok" class="okline" hidden></p>
           <div id="det-adm" class="det-adm" hidden>
             <label for="corr-note">Nota per l'operatore (rimanda la riga in correzione)</label>
@@ -221,6 +222,7 @@
             <span><kbd class="kb">Tab</kbd></span><span>Campo successivo (Shift+Tab: precedente)</span>
             <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">S</kbd></span><span>Salva la riga corrente</span>
             <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">V</kbd></span><span>Incolla (nella griglia Shift+Ins non incolla)</span>
+            <span><kbd class="kb">Spazio</kbd></span><span>Sulla cella Allegato PTF / allegati: carica o apre la scansione (oppure trascina il file sulla cella)</span>
           </div>
         </section>
       </div>
@@ -237,6 +239,7 @@
       <span>Da validare: <strong id="c-val" class="n-val">0</strong></span>
       <span>Da correggere: <strong id="c-cor" class="n-cor">0</strong></span>
       <span>Incomplete: <strong id="c-inc" class="n-inc">0</strong></span>
+      <span id="c-scan-w" title="Righe salvate senza la scansione del documento (Allegato PTF o allegati della rivendita)">Senza scansione: <strong id="c-scan" class="n-scan">0</strong></span>
     </div>
   </footer>
 </div>

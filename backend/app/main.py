@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from . import allegati
 from .config import Settings
 from .db import Database
 from .frontend import mount_frontend
@@ -122,6 +123,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(anomalie.router)
     app.include_router(admin.router)
     app.include_router(invii.router)
+    app.include_router(allegati.router)
 
     # Frontend statico (Fase 2): servito dallo stesso processo se presente
     if FRONTEND_DIR.is_dir():

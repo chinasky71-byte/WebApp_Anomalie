@@ -20,6 +20,8 @@ class CurrentUser:
     role: str
     must_change_password: bool
     session: SessionInfo
+    scansioni: bool = True
+    scansioni_file_unico: bool = False
 
     @property
     def is_admin(self) -> bool:
@@ -56,7 +58,8 @@ def _load_user(request: Request) -> CurrentUser:
         if sess is None:
             raise _unauthorized()
         row = conn.execute(
-            "SELECT id, username, display_name, role, active, must_change_password FROM users WHERE id = ?",
+            "SELECT id, username, display_name, role, active, must_change_password, scansioni,"
+            " scansioni_file_unico FROM users WHERE id = ?",
             (sess.user_id,),
         ).fetchone()
         if row is None or not row["active"]:
@@ -69,6 +72,8 @@ def _load_user(request: Request) -> CurrentUser:
         role=row["role"],
         must_change_password=bool(row["must_change_password"]),
         session=sess,
+        scansioni=bool(row["scansioni"]),
+        scansioni_file_unico=bool(row["scansioni_file_unico"]),
     )
     # Ogni richiesta che modifica dati deve portare il token CSRF della sessione
     if request.method not in SAFE_METHODS:

@@ -15,7 +15,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .. import audit
+from .. import allegati, audit
 from ..db import Connection, utcnow
 from ..deps import CurrentUser, client_ip, current_user, get_db
 from ..validation import Causale, row_to_api, validate_anomalia
@@ -54,6 +54,11 @@ class AnomaliaIn(BaseModel):
     note: _Str = Field(None, max_length=1000)
     ddt_n: _Str = Field(None, max_length=200)
     ddt_firm: _Str = Field(None, max_length=10)
+    # Scansione del documento («Allegato PTF»): id restituito da POST /api/allegati.
+    # Assente dalla richiesta = allegato invariato; null = nessun allegato.
+    allegato_id: Optional[int] = Field(None, ge=1)
+    # Scansione del documento di rivendita (colonna AA): un file distinto
+    r_allegato_id: Optional[int] = Field(None, ge=1)
 
     @field_validator("causale_id", mode="before")
     @classmethod
@@ -70,11 +75,17 @@ class AnomaliaUpdate(AnomaliaIn):
 SELECT_ROW = """
 SELECT a.*, u.display_name AS created_by_name,
        c.label AS causale_label, c.value_kind AS causale_value_kind,
-       i.data_invio AS data_invio, i.prog AS invio_prog, i.settimana AS settimana, i.mese AS mese
+       i.data_invio AS data_invio, i.prog AS invio_prog, i.settimana AS settimana, i.mese AS mese,
+       al.nome AS allegato_nome, al.pagine AS allegato_pagine, al.bytes_salvati AS allegato_bytes,
+       al.bytes_originale AS allegato_bytes_originale,
+       ar.nome AS r_allegato_nome, ar.pagine AS r_allegato_pagine, ar.bytes_salvati AS r_allegato_bytes,
+       ar.bytes_originale AS r_allegato_bytes_originale
 FROM anomalie a
 JOIN users u ON u.id = a.created_by
 JOIN causali c ON c.id = a.causale_id
 LEFT JOIN invii i ON i.id = a.invio_id
+LEFT JOIN allegati al ON al.id = a.allegato_id
+LEFT JOIN allegati ar ON ar.id = a.r_allegato_id
 """
 
 
@@ -109,13 +120,30 @@ def validation_error(errors: dict[str, str]) -> HTTPException:
     return HTTPException(422, detail={"message": msg, "errors": errors})
 
 
-def check_and_clean(conn: Connection, body: AnomaliaIn, current_causale_id: int | None = None) -> dict[str, Any]:
+def check_and_clean(conn: Connection, body: AnomaliaIn, user: CurrentUser,
+                    current: dict[str, Any] | None = None) -> dict[str, Any]:
     data = body.model_dump()
+    current_causale_id = current["causale_id"] if current else None
     causale = load_causale(conn, body.causale_id)
     # Una causale disattivata resta valida solo sulle righe che già la usavano
     if causale is not None and not causale.active and causale.id != current_causale_id:
         causale = None
     clean, errors = validate_anomalia(data, causale)
+    for field in ("allegato_id", "r_allegato_id"):
+        if field not in body.model_fields_set:
+            continue  # campo assente: allegato invariato
+        aid = getattr(body, field)
+        # l'allegato già collegato alla riga resta valido; uno nuovo deve essere visibile all'utente
+        if aid is not None and not (current and aid in (current.get("allegato_id"), current.get("r_allegato_id"))) \
+                and not allegati.visible(conn, user, aid):
+            errors[field] = "Allegato non trovato: caricalo di nuovo"
+        clean[field] = aid
+    riv = clean.get("r_codice_cliente") or clean.get("r_denominazione")
+    if not riv:
+        if "r_allegato_id" in body.model_fields_set and body.r_allegato_id is not None:
+            errors["r_allegato_id"] = "Allegato della rivendita senza rivendita: compila prima il cliente della rivendita"
+        elif current and current.get("r_allegato_id") is not None:
+            clean["r_allegato_id"] = None  # rivendita svuotata: il suo allegato non serve più
     if errors:
         raise validation_error(errors)
     return clean
@@ -242,7 +270,7 @@ def get_anomalia(anomalia_id: int, user: CurrentUser = Depends(current_user), db
 def create_anomalia(body: AnomaliaIn, request: Request,
                     user: CurrentUser = Depends(current_user), db=Depends(get_db)):
     with db.tx() as conn:
-        clean = check_and_clean(conn, body)
+        clean = check_and_clean(conn, body, user)
         now = utcnow()
         clean.update(created_by=user.id, created_at=now, updated_by=user.id, updated_at=now,
                      status="da_validare", row_version=1)
@@ -271,7 +299,7 @@ def update_anomalia(anomalia_id: int, body: AnomaliaUpdate, request: Request,
                 "message": "La riga è stata modificata da un altro utente: ricarica i dati",
                 "current": row_to_api(row),
             })
-        clean = check_and_clean(conn, body, current_causale_id=row["causale_id"])
+        clean = check_and_clean(conn, body, user, current=row)
         before = row_to_api(row)
         new_status = row["status"]
         note = row["correction_note"]

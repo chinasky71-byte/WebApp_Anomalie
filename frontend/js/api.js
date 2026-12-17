@@ -32,13 +32,15 @@ export class ApiError extends Error {
 
 export async function api(method, path, body, opts = {}) {
   const headers = { Accept: 'application/json' };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  // un file (Blob) parte così com'è, senza JSON: è il corpo grezzo della richiesta
+  const isFile = typeof Blob !== 'undefined' && body instanceof Blob;
+  if (body !== undefined) headers['Content-Type'] = isFile ? 'application/octet-stream' : 'application/json';
   if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
   let res;
   try {
     res = await fetch(path, {
       method, headers, credentials: 'same-origin', cache: 'no-store',
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: body === undefined ? undefined : isFile ? body : JSON.stringify(body),
     });
   } catch (e) {
     throw new ApiError(0, 'Server non raggiungibile: controlla la rete e riprova');

@@ -294,6 +294,11 @@ def row_to_api(row: dict[str, Any]) -> dict[str, Any]:
         "o_um": row["o_um"],
         "o_qta": _fmt_dec(row["o_qta_milli"], 1000),
         "o_allegato_n": row.get("o_allegato_n"),
+        # scansione del documento annotato (campo «Allegato PTF»)
+        "allegato": ({"id": row["allegato_id"], "nome": row.get("allegato_nome"),
+                      "pagine": row.get("allegato_pagine"), "bytes": row.get("allegato_bytes"),
+                      "bytes_originale": row.get("allegato_bytes_originale")}
+                     if row.get("allegato_id") is not None else None),
         # Blocco rivendita T-AA
         "r_cod": row.get("r_codice_cliente") or "",
         "r_den": row.get("r_denominazione") or "",
@@ -304,6 +309,10 @@ def row_to_api(row: dict[str, Any]) -> dict[str, Any]:
         "r_prezzo": f"{Decimal(row['r_prezzo_cent']) / 100:.2f}" if row.get("r_prezzo_cent") is not None else "",
         "r_sconto": _fmt_dec(row.get("r_sconto_bp"), 100),
         "r_allegati_n": row.get("r_allegati_n"),
+        "r_allegato": ({"id": row["r_allegato_id"], "nome": row.get("r_allegato_nome"),
+                        "pagine": row.get("r_allegato_pagine"), "bytes": row.get("r_allegato_bytes"),
+                        "bytes_originale": row.get("r_allegato_bytes_originale")}
+                       if row.get("r_allegato_id") is not None else None),
         # Note e DDT AC-AE
         "note": row.get("altre_note") or "",
         "ddt_n": row.get("ddt_rivendita_n") or "",

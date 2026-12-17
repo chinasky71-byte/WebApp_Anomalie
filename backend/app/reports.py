@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto",
         "settembre", "ottobre", "novembre", "dicembre"]
@@ -122,6 +122,8 @@ def invio_info(prog: int, when: date) -> InvioInfo:
 
 
 def build_pdf(info: InvioInfo, rows: list[dict[str, Any]], *, anteprima: bool = False) -> bytes:
+    """PDF principale dell'invio. Se ci sono scansioni, una riga sotto il titolo rimanda al
+    secondo allegato (stesso ordine delle righe, numero «N.»)."""
     from fpdf import FPDF
     from fpdf.fonts import FontFace
 
@@ -160,6 +162,17 @@ def build_pdf(info: InvioInfo, rows: list[dict[str, Any]], *, anteprima: bool = 
                    f"{len(rows)} {'riga' if len(rows) == 1 else 'righe'}"
                    + (f", di cui {n_riv} con rivendita" if n_riv else ""),
              new_x="LMARGIN", new_y="NEXT")
+    n_scan = len(gruppi_scansioni(rows))
+    if n_scan:
+        pdf.set_text_color(0, 70, 140)
+        pdf.cell(0, 5, f"Scansioni dei documenti: {n_scan} nel secondo allegato ({nome_pdf_allegati(info)}), "
+                       "nello stesso ordine delle righe; ogni pagina riporta il numero N. della riga.",
+                 new_x="LMARGIN", new_y="NEXT")
+        senza = numeri_senza_scansione(rows)
+        if senza:
+            pdf.set_text_color(170, 60, 0)
+            pdf.cell(0, 5, "Documenti senza scansione: N. " + ", ".join(str(n) for n in senza),
+                     new_x="LMARGIN", new_y="NEXT")
     pdf.ln(2)
 
     if not rows:
@@ -220,6 +233,169 @@ def build_pdf(info: InvioInfo, rows: list[dict[str, Any]], *, anteprima: bool = 
             if extra:
                 y = t.row(style=st)
                 y.cell("   ·   ".join(extra), colspan=15, align="LEFT", style=note_style)
+    return bytes(pdf.output())
+
+
+# ------------------------------------------------------------------ PDF delle scansioni
+
+
+def gruppi_scansioni(rows: list[dict[str, Any]]) -> list[tuple[int, str, list[dict[str, Any]]]]:
+    """Scansioni nell'ordine in cui compaiono nel PDF principale: riga dopo riga, dall'alto in
+    basso, prima il documento del cliente di origine (colonna R) e poi quello della rivendita
+    (colonna AA), come la numerazione «N.».
+
+    Restituisce (id allegato, "o" origine | "r" rivendita, righe che la usano). Ogni scansione
+    compare una volta sola, alla prima riga che la usa; le altre righe dello stesso documento
+    che la condividono sono elencate con lei.
+    """
+    order: list[tuple[int, str]] = []
+    groups: dict[int, list[dict[str, Any]]] = {}
+    for r in rows:
+        for kind, col in (("o", "allegato_id"), ("r", "r_allegato_id")):
+            aid = r.get(col)
+            if aid is None:
+                continue
+            if aid not in groups:
+                groups[aid] = []
+                order.append((aid, kind))
+            if r not in groups[aid]:
+                groups[aid].append(r)
+    return [(aid, kind, groups[aid]) for aid, kind in order]
+
+
+def scansioni_mancanti(rows: list[dict[str, Any]]) -> dict[str, list[int]]:
+    """Righe senza scansione: id delle righe senza Allegato PTF e di quelle con rivendita senza
+    il suo allegato (per segnalarle a operatore e amministratore)."""
+    return {
+        "origine": [r["id"] for r in rows if r.get("allegato_id") is None],
+        "rivendita": [r["id"] for r in rows if has_rivendita(r) and r.get("r_allegato_id") is None],
+    }
+
+
+def numeri_senza_scansione(rows: list[dict[str, Any]]) -> list[int]:
+    """Numeri «N.» / «All.» dei documenti senza scansione, per il PDF principale.
+
+    Un numero è coperto se almeno una delle righe che lo condividono (stesso documento) ha la
+    scansione."""
+    tutti, coperti = set(), set()
+    for r in rows:
+        for n, aid, conta in ((r.get("o_allegato_n"), r.get("allegato_id"), True),
+                              (r.get("r_allegati_n"), r.get("r_allegato_id"), has_rivendita(r))):
+            if n is None or not conta:
+                continue
+            tutti.add(n)
+            if aid is not None:
+                coperti.add(n)
+    return sorted(tutti - coperti)
+
+
+def nome_pdf_allegati(info: InvioInfo) -> str:
+    return f"registro-anomalie-invio-{info.anno}-{info.prog:03d}-scansioni.pdf"
+
+
+def build_allegati_pdf(info: InvioInfo, rows: list[dict[str, Any]], load_pages: Callable[[int], list[dict[str, Any]]],
+                       *, anteprima: bool = False) -> bytes | None:
+    """Secondo allegato dell'email: le scansioni dei documenti, nello stesso ordine delle righe.
+
+    Ogni pagina riporta in alto il numero «N.» della riga nel PDF principale, cliente e
+    documento, così chi legge la riga N trova il documento senza cercarlo. I JPEG salvati
+    entrano nel PDF così come sono (nessuna nuova compressione).
+    """
+    from fpdf import FPDF
+
+    groups = gruppi_scansioni(rows)
+    if not groups:
+        return None
+    title = f"Registro anomalie · Invio prog. {info.prog} del {fmt_date(info.data_invio)} · scansioni dei documenti"
+    if anteprima:
+        title = f"ANTEPRIMA · {title}"
+
+    class Doc(FPDF):
+        def footer(self):
+            self.set_y(-8)
+            self.set_font("carlito", size=7.5)
+            self.set_text_color(90, 90, 90)
+            self.cell(0, 4, title, align="L")
+            self.set_x(self.l_margin)
+            self.cell(0, 4, f"Foglio {self.page_no()} di {{nb}}", align="R")
+
+    pdf = Doc(unit="mm", format="A4")
+    pdf.set_title(title)
+    pdf.set_author("Registro Anomalie")
+    pdf.set_creator("Registro Anomalie")
+    pdf.add_font("carlito", "", str(FONT_DIR / "Carlito-Regular.ttf"))
+    pdf.add_font("carlito", "B", str(FONT_DIR / "Carlito-Bold.ttf"))
+    pdf.set_margins(8, 8, 8)
+    pdf.set_auto_page_break(False)
+    pdf.alias_nb_pages()
+
+    def fit(text: str, width: float) -> str:
+        if pdf.get_string_width(text) <= width:
+            return text
+        while text and pdf.get_string_width(text + "…") > width:
+            text = text[:-1]
+        return text + "…"
+
+    for aid, kind, group in groups:
+        first = group[0]
+        if kind == "o":
+            nums = sorted({r["o_allegato_n"] for r in group if r.get("o_allegato_n") is not None})
+            head = (f"Cliente {first['o_codice_cliente']} {first['o_denominazione']}  ·  "
+                    f"Documento {first['o_documento']} del {fmt_date(first['o_data'], '%y')}")
+            docs = {(r["o_codice_cliente"], r["o_documento"]) for r in group}
+        else:
+            nums = sorted({r["r_allegati_n"] for r in group if r.get("r_allegati_n") is not None})
+            doc = first.get("r_documento")
+            head = (f"Rivendita a {first.get('r_codice_cliente') or ''} {first.get('r_denominazione') or ''}"
+                    + (f"  ·  Documento {doc}" if doc else "")
+                    + (f" del {fmt_date(first.get('r_data'), '%y')}" if first.get("r_data") else ""))
+            docs = {(r.get("r_codice_cliente"), r.get("r_documento")) for r in group}
+        # stesso nome della colonna del PDF principale: «N.» per l'origine, «All.» per la rivendita
+        pref = "N. " if kind == "o" else "All. "
+        n_txt = pref + (", ".join(str(n) for n in nums) if nums else "–")
+        if len(docs) > 1:
+            head += f"  (+{len(docs) - 1} altri documenti con questa scansione)"
+        if kind == "o":
+            dettaglio = "   ·   ".join(
+                f"{causale_text(r)}: {r['prodotto']} {fmt_num(r['o_qta_milli'], r['o_um'])}" for r in group)
+        else:
+            dettaglio = "   ·   ".join(
+                f"{r['prodotto']} {fmt_num(r.get('r_qta_milli'), r.get('r_um'))} a {fmt_eur(r.get('r_prezzo_cent'))}"
+                + (f" sconto {fmt_pct(r.get('r_sconto_bp'))}" if r.get("r_sconto_bp") else "")
+                + f" (origine: cliente {r['o_codice_cliente']}, doc. {r['o_documento']})" for r in group)
+        pages = load_pages(aid)
+        for p in pages:
+            landscape = p["w"] > p["h"]
+            pdf.add_page(orientation="L" if landscape else "P")
+            pdf.set_fill_color(255, 242, 128)
+            pdf.rect(pdf.l_margin, 8, pdf.epw, 13, style="F")
+            pdf.set_xy(pdf.l_margin + 1.5, 8.6)
+            pdf.set_font("carlito", "B", 15)
+            pdf.set_text_color(122, 0, 0)
+            nw = pdf.get_string_width(n_txt) + 4
+            pdf.cell(nw, 7, n_txt)
+            pdf.set_font("carlito", "B", 10.5)
+            pdf.set_text_color(20, 20, 20)
+            pag = f"pagina {p['n']} di {len(pages)}" if len(pages) > 1 else ""
+            pw = pdf.get_string_width(pag) + 2 if pag else 0
+            pdf.cell(pdf.epw - nw - pw - 3, 7, fit(head, pdf.epw - nw - pw - 4))
+            if pag:
+                pdf.set_font("carlito", "", 9)
+                pdf.cell(pw, 7, pag, align="R")
+            pdf.set_xy(pdf.l_margin + 1.5 + nw, 14.6)
+            pdf.set_font("carlito", "", 8.5)
+            pdf.set_text_color(60, 60, 60)
+            pdf.cell(pdf.epw - nw - 3, 5, fit(dettaglio, pdf.epw - nw - 4))
+            # immagine: tutta la larghezza utile, proporzioni mantenute
+            top, bottom = 23.0, pdf.h - 10.0
+            box_w, box_h = pdf.epw, bottom - top
+            s = min(box_w / p["w"], box_h / p["h"])
+            w, h = p["w"] * s, p["h"] * s
+            x = pdf.l_margin + (box_w - w) / 2
+            pdf.image(io.BytesIO(p["jpeg"]), x=x, y=top, w=w, h=h)
+            pdf.set_draw_color(190, 190, 190)
+            pdf.set_line_width(0.2)
+            pdf.rect(x, top, w, h)
     return bytes(pdf.output())
 
 

@@ -45,6 +45,9 @@ def _user_out(row, csrf: str) -> dict:
             "display_name": row["display_name"],
             "role": row["role"],
             "must_change_password": bool(row["must_change_password"]),
+            # caricamento delle scansioni nelle righe (Allegato PTF / allegati rivendita)
+            "scansioni": bool(row["scansioni"]) if "scansioni" in row.keys() else True,
+            "scansioni_file_unico": bool(row["scansioni_file_unico"]) if "scansioni_file_unico" in row.keys() else False,
         },
         "csrf_token": csrf,
     }
@@ -82,7 +85,8 @@ def login(body: LoginIn, request: Request, response: Response,
 
     with db.read() as conn:
         row = conn.execute(
-            "SELECT id, username, display_name, role, active, must_change_password, password_hash"
+            "SELECT id, username, display_name, role, active, must_change_password, password_hash,"
+            " scansioni, scansioni_file_unico"
             " FROM users WHERE username = ?",
             (username,),
         ).fetchone()
@@ -132,7 +136,8 @@ def logout(request: Request, response: Response, user: CurrentUser = Depends(ses
 def me(user: CurrentUser = Depends(session_user), db=Depends(get_db)):
     with db.read() as conn:
         row = conn.execute(
-            "SELECT id, username, display_name, role, must_change_password FROM users WHERE id = ?",
+            "SELECT id, username, display_name, role, must_change_password, scansioni, scansioni_file_unico"
+            " FROM users WHERE id = ?",
             (user.id,),
         ).fetchone()
     return _user_out(row, user.session.csrf_token)

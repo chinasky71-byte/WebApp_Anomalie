@@ -86,6 +86,19 @@ async function pageInvii() {
   prevBtn.target = '_blank';
   prevBtn.rel = 'noopener';
   if (!n) { prevBtn.setAttribute('aria-disabled', 'true'); prevBtn.classList.add('off'); prevBtn.addEventListener('click', e => e.preventDefault()); }
+  const sc = data.pending_scansioni || { n: 0, bytes: 0, righe_senza: [], rivendite_senza: [] };
+  const scanBtn = h('a', { class: 'tb', href: '#', target: '_blank', rel: 'noopener' }, 'Anteprima scansioni');
+  const setScan = () => { scanBtn.href = '/api/admin/invii/anteprima-scansioni.pdf?prog=' + encodeURIComponent(prog.value || data.next_prog); };
+  setScan();
+  prog.addEventListener('input', setScan);
+  if (!sc.n) { scanBtn.setAttribute('aria-disabled', 'true'); scanBtn.classList.add('off'); scanBtn.addEventListener('click', e => e.preventDefault()); }
+  const mb = b => (b / (1024 * 1024)).toFixed(1).replace('.', ',') + ' MB';
+  const senza = sc.righe_senza.length, rivSenza = sc.rivendite_senza.length;
+  const scanInfo = n ? h('p', { class: 'sub' },
+    'Scansioni: ' + sc.n + (sc.n === 1 ? ' file, ' : ' file, ') + mb(sc.bytes) + ' (secondo allegato dell\'email, stesso ordine delle righe).',
+    senza || rivSenza ? h('span', { class: 'warn-inline', text: ' Senza scansione: ' + senza + (senza === 1 ? ' riga' : ' righe')
+      + (rivSenza ? ', ' + rivSenza + (rivSenza === 1 ? ' rivendita' : ' rivendite') : '') + ' (le vedi in Validazione).' }) : null,
+    sc.bytes > data.email_max_bytes * 0.9 ? h('span', { class: 'warn-inline', text: ' Attenzione: oltre ' + mb(data.email_max_bytes) + ' l\'email non parte; invia le righe in due volte.' }) : null) : null;
 
   sendBtn.addEventListener('click', async () => {
     const p = parseInt(prog.value, 10);
@@ -112,7 +125,8 @@ async function pageInvii() {
     data.smtp_ready ? h('p', { class: 'sub', text: 'Destinatari: ' + data.recipients.join(', ') }) : null,
     h('div', { class: 'row-form' },
       field('Invio prog.', prog, 'Proposto il successivo del ' + data.anno + '; puoi cambiarlo.'),
-      h('div', { class: 'tools' }, prevBtn, sendBtn)),
+      h('div', { class: 'tools' }, prevBtn, scanBtn, sendBtn)),
+    scanInfo,
     h('p', { class: 'sub', text: 'All\'invio il sistema assegna Invio prog., data, settimana, mese e i numeri degli allegati; '
       + 'se l\'email non parte nessuna riga viene segnata come inviata.' }),
     msg);
@@ -142,6 +156,8 @@ async function pageInvii() {
       h('td', null, esito(inv)),
       h('td', null, h('div', { class: 'acts' },
         h('a', { class: 'tb sm', href: '/api/admin/invii/' + inv.id + '/pdf', target: '_blank', rel: 'noopener' }, 'PDF'),
+        inv.scansioni ? h('a', { class: 'tb sm', href: '/api/admin/invii/' + inv.id + '/scansioni.pdf', target: '_blank', rel: 'noopener',
+          title: inv.scansioni + ' scansioni, nello stesso ordine delle righe' }, 'Scansioni') : null,
         h('a', { class: 'tb sm', href: '/api/admin/export.xlsx?anno=' + inv.anno + '&invio_prog=' + inv.prog }, 'Excel'),
         again)));
   });
@@ -208,15 +224,20 @@ function usersCard(items) {
   const fRole = h('select', { name: 'role' }, h('option', { value: 'operatore', text: 'Operatore' }), h('option', { value: 'admin', text: 'Amministratore' }));
   const fPass = h('input', { name: 'password', maxlength: 128, autocomplete: 'off', spellcheck: 'false', value: tempPassword() });
   const passField = field('Password provvisoria', fPass, 'Da comunicare all\'utente: al primo accesso dovrà cambiarla.');
+  const fScan = h('input', { type: 'checkbox', name: 'scansioni', checked: true });
+  const fUnico = h('input', { type: 'checkbox', name: 'scansioni_file_unico' });
+  const scanField = h('div', { class: 'field checks', hidden: true },
+    h('label', null, fScan, ' Può caricare le scansioni dei documenti (Allegato PTF e allegati rivendita)'),
+    h('label', null, fUnico, ' File unico con tutti i documenti, abbinati alle righe con OCR (funzione in preparazione: per ora non cambia nulla)'));
   const title = h('h3', { class: 'sub', text: 'Nuovo utente' });
   const save = h('button', { type: 'submit', class: 'tb primary' }, 'Crea utente');
   const cancel = h('button', { type: 'button', class: 'tb', hidden: true }, 'Annulla');
   const form = h('form', { class: 'row-form', novalidate: true },
     field('Nome visualizzato', fName), field('Nome utente', fUser, '3–40 caratteri: lettere, cifre, . _ -'),
-    field('Ruolo', fRole), passField, h('div', { class: 'tools' }, save, cancel));
+    field('Ruolo', fRole), passField, scanField, h('div', { class: 'tools' }, save, cancel));
 
   function reset() {
-    editing = null; form.reset(); fPass.value = tempPassword(); passField.hidden = false;
+    editing = null; form.reset(); fPass.value = tempPassword(); passField.hidden = false; scanField.hidden = true;
     title.textContent = 'Nuovo utente'; save.textContent = 'Crea utente'; cancel.hidden = true; markErrors(form, {});
   }
   cancel.addEventListener('click', () => { reset(); msg.show(''); });
@@ -227,6 +248,8 @@ function usersCard(items) {
     save.disabled = true;
     try {
       if (editing) {
+        body.scansioni = fScan.checked;
+        body.scansioni_file_unico = fUnico.checked;
         await put('/api/admin/users/' + editing.id, body);
         if (ctx.onUsersChanged) ctx.onUsersChanged();
         reopenAdmin('Utente «' + body.display_name + '» aggiornato.');
@@ -248,6 +271,7 @@ function usersCard(items) {
     edit.addEventListener('click', () => {
       editing = u; fName.value = u.display_name; fUser.value = u.username; fRole.value = u.role;
       passField.hidden = true; title.textContent = 'Modifica «' + u.display_name + '»'; save.textContent = 'Salva modifiche';
+      scanField.hidden = false; fScan.checked = u.scansioni !== false; fUnico.checked = !!u.scansioni_file_unico;
       cancel.hidden = false; msg.show(''); fName.focus();
     });
     const toggle = h('button', { type: 'button', class: 'tb sm' }, u.active ? 'Disattiva' : 'Riattiva');
@@ -267,7 +291,9 @@ function usersCard(items) {
       h('td', null, h('strong', { text: u.display_name }), h('br'), h('span', { text: u.username })),
       h('td', null, h('span', { class: 'pill' + (u.role === 'admin' ? ' adm' : ''), text: u.role === 'admin' ? 'Amministratore' : 'Operatore' })),
       h('td', null, h('span', { class: 'pill ' + (u.active ? 'ok' : 'no'), text: u.active ? 'Attivo' : 'Disattivato' }),
-        u.must_change_password ? h('span', { class: 'sub', text: ' · deve cambiare la password' }) : null),
+        u.must_change_password ? h('span', { class: 'sub', text: ' · deve cambiare la password' }) : null,
+        u.scansioni === false ? h('span', { class: 'sub', text: ' · scansioni non abilitate' }) : null,
+        u.scansioni_file_unico ? h('span', { class: 'sub', text: ' · file unico OCR' }) : null),
       h('td', { text: fmtStamp(u.last_login_at) }),
       h('td', null, h('div', { class: 'acts' }, edit, toggle, reset)));
   });

@@ -16,6 +16,7 @@ export const LBL = {
   r_data: 'Rivendita · Data (W)', r_um: 'Rivendita · U.M. (X)', r_qta: 'Rivendita · Quantità (X)',
   r_prezzo: 'Rivendita · Prezzo (Y)', r_sconto: 'Rivendita · Sconto % (Z)',
   note: 'Altre note (AC)', ddt_n: 'N° DDT rivendita (AD)', ddt_firm: 'Copia DDT rivendita firmato (AE)',
+  allegato_id: 'Allegato PTF (R)', r_allegato_id: 'Rivendita · allegati (AA)', r_all: 'Rivendita · allegati (AA)',
 };
 export const REQ = 'Campo obbligatorio';
 export const RIVREQ = 'Rivendita compilata: obbligatori Codice, Denominazione, U.M., Quantità e Prezzo';

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import threading
 from datetime import date
 from typing import Any, Literal, Optional
@@ -17,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import audit, mailer, reports
+from .. import allegati, audit, mailer, reports
 from ..db import Connection, utcnow
 from ..deps import CurrentUser, client_ip, get_db, require_admin
 from .anomalie import SELECT_ROW
@@ -25,6 +26,8 @@ from .anomalie import SELECT_ROW
 router = APIRouter(prefix="/api/admin", tags=["invii"], dependencies=[Depends(require_admin)])
 _send_lock = threading.Lock()
 # Il visualizzatore PDF del browser non funziona con la CSP rigida delle pagine (object-src 'none')
+# Tetto del peso degli allegati di un'email (PDF + scansioni); molti server rifiutano oltre 20-25 MB
+EMAIL_MAX_BYTES = int(float(os.environ.get("REGISTRO_EMAIL_MAX_MB", "18")) * 1024 * 1024)
 PDF_CSP = "default-src 'none'; object-src 'self'; img-src 'self' data: blob:; style-src 'unsafe-inline'; frame-ancestors 'none'"
 
 
@@ -150,19 +153,22 @@ def _invio_out(r) -> dict[str, Any]:
         "id": r["id"], "anno": r["anno"], "prog": r["prog"], "data_invio": r["data_invio"],
         "settimana": r["settimana"], "mese": r["mese"], "sent_by": r["sent_by_name"],
         "recipients": json.loads(r["recipients"]), "esito": r["esito"], "created_at": r["created_at"],
-        "righe": r["righe"], "rifiutati": json.loads(r["rifiutati"]) if r["rifiutati"] else [],
+        "righe": r["righe"], "scansioni": r["scansioni"], "rifiutati": json.loads(r["rifiutati"]) if r["rifiutati"] else [],
     }
 
 
 def _email_for(cfg: mailer.SmtpConfig, info: reports.InvioInfo, rows: list[dict[str, Any]], pdf: bytes,
-               reinvio: bool = False):
+               scansioni: bytes | None = None, reinvio: bool = False):
     data = reports.fmt_date(info.data_invio)
     subject = mailer.render_subject(cfg.subject, prog=info.prog, data=data, righe=len(rows))
     if reinvio:
         subject += " (nuovo invio)"
     intro = (f"In allegato il registro anomalie, invio n. {info.prog} del {data} "
              f"(settimana {info.settimana}): {len(rows)} {'riga' if len(rows) == 1 else 'righe'}.")
-    lines = [intro, ""]
+    n_scan = len(reports.gruppi_scansioni(rows)) if scansioni else 0
+    scan_txt = (f"Secondo allegato: {n_scan} {'scansione' if n_scan == 1 else 'scansioni'} dei documenti, nello stesso "
+                "ordine delle righe (ogni pagina riporta il numero N. della riga).") if n_scan else ""
+    lines = [intro] + ([scan_txt] if scan_txt else []) + [""]
     for r in rows:
         lines.append(f"{r.get('o_allegato_n') or '-'}. {r['o_codice_cliente']} {r['o_denominazione']} · doc. "
                      f"{r['o_documento']} · {reports.causale_text(r)} · {r['prodotto']} · "
@@ -180,13 +186,32 @@ def _email_for(cfg: mailer.SmtpConfig, info: reports.InvioInfo, rows: list[dict[
     )
     ths = "".join(f"<th style=\"text-align:left;padding:3px 8px;background:#FFFF00;color:#7A0000\">{h}</th>" for h in (
         "N.", "Cliente", "Denominazione", "Documento", "Causale", "Prodotto", "Q.tà", "Rivendita"))
-    body_html = (f"<p style=\"font-family:Calibri,Arial,sans-serif\">{esc(intro)}</p>"
+    body_html = (f"<p style=\"font-family:Calibri,Arial,sans-serif\">{esc(intro)}"
+                 + (f"<br>{esc(scan_txt)}" if scan_txt else "") + "</p>"
                  f"<table style=\"border-collapse:collapse;font-family:Calibri,Arial,sans-serif;font-size:13px\">"
                  f"<thead><tr>{ths}</tr></thead><tbody>{trs}</tbody></table>"
                  f"<p style=\"font-family:Calibri,Arial,sans-serif;color:#666;font-size:12px\">"
                  f"Messaggio generato dal Registro Anomalie.</p>")
     name = f"registro-anomalie-invio-{info.anno}-{info.prog:03d}.pdf"
-    return mailer.build_message(cfg, subject, "\n".join(lines), body_html, [(name, pdf, "application/pdf")])
+    files = [(name, pdf, "application/pdf")]
+    if scansioni:
+        files.append((reports.nome_pdf_allegati(info), scansioni, "application/pdf"))
+    return mailer.build_message(cfg, subject, "\n".join(lines), body_html, files)
+
+
+def _scansioni_pdf(conn: Connection, info: reports.InvioInfo, rows: list[dict[str, Any]],
+                   anteprima: bool = False) -> bytes | None:
+    return reports.build_allegati_pdf(info, rows, lambda aid: allegati.pages_of(conn, aid), anteprima=anteprima)
+
+
+def _check_size(pdf: bytes, scansioni: bytes | None) -> None:
+    total = len(pdf) + len(scansioni or b"")
+    if total > EMAIL_MAX_BYTES:
+        mb = lambda n: f"{n / (1024 * 1024):.1f}".replace(".", ",")
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=(
+            f"Invio non eseguito: gli allegati dell'email pesano {mb(total)} MB, oltre il limite di "
+            f"{mb(EMAIL_MAX_BYTES)} MB accettato da molti server di posta. Invia le righe in due volte "
+            "(rimanda in correzione una parte delle righe e inviale nel prossimo invio)."))
 
 
 @router.get("/invii")
@@ -197,10 +222,18 @@ def list_invii(anno: Optional[int] = Query(None, ge=2000, le=2100), db=Depends(g
         rows = conn.execute(_INVIO_SELECT + f" {where} ORDER BY i.anno DESC, i.prog DESC", args).fetchall()
         pending = _rows(conn, "a.status = 'validata'", [])
         cfg = mailer.load_config(conn)
+        scan = conn.execute(
+            "SELECT count(*), coalesce(sum(bytes_salvati), 0) FROM allegati WHERE id IN"
+            " (SELECT allegato_id FROM anomalie WHERE status = 'validata' AND deleted_at IS NULL"
+            "  UNION SELECT r_allegato_id FROM anomalie WHERE status = 'validata' AND deleted_at IS NULL)").fetchone()
+        mancanti = reports.scansioni_mancanti(pending)
         return {
             "items": [_invio_out(r) for r in rows],
             "pending": [{"id": r["id"], "row_version": r["row_version"]} for r in pending],
             "next_prog": _next_prog(conn, today.year),
+            "pending_scansioni": {"n": scan[0], "bytes": scan[1], "righe_senza": mancanti["origine"],
+                                  "rivendite_senza": mancanti["rivendita"]},
+            "email_max_bytes": EMAIL_MAX_BYTES,
             "anno": today.year,
             "smtp_ready": cfg.ready,
             "recipients": cfg.to + cfg.cc,
@@ -222,9 +255,29 @@ def anteprima_pdf(prog: Optional[int] = Query(None, ge=1, le=999999), db=Depends
                              "Cache-Control": "no-store", "Content-Security-Policy": PDF_CSP})
 
 
+@router.get("/invii/anteprima-scansioni.pdf")
+def anteprima_scansioni_pdf(prog: Optional[int] = Query(None, ge=1, le=999999), db=Depends(get_db)):
+    today = date.today()
+    with db.read() as conn:
+        rows = _rows(conn, "a.status = 'validata'", [])
+        info = reports.invio_info(prog or _next_prog(conn, today.year), today)
+        nums = reports.numera_allegati(rows)
+        for r in rows:
+            r["o_allegato_n"], r["r_allegati_n"] = nums[r["id"]]
+        pdf = _scansioni_pdf(conn, info, rows, anteprima=True)
+    if pdf is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Nessuna scansione nelle righe validate")
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="anteprima-scansioni-invio-{info.prog}.pdf"',
+                             "Cache-Control": "no-store", "Content-Security-Policy": PDF_CSP})
+
+
 _INVIO_SELECT = ("SELECT i.id, i.anno, i.prog, i.data_invio, i.settimana, i.mese, i.recipients, i.esito, i.created_at,"
                  " i.rifiutati, u.display_name AS sent_by_name,"
-                 " (SELECT count(*) FROM anomalie a WHERE a.invio_id = i.id AND a.deleted_at IS NULL) AS righe"
+                 " (SELECT count(*) FROM anomalie a WHERE a.invio_id = i.id AND a.deleted_at IS NULL) AS righe,"
+                 " (SELECT count(*) FROM (SELECT a.allegato_id AS x FROM anomalie a WHERE a.invio_id = i.id"
+                 " AND a.deleted_at IS NULL UNION SELECT a.r_allegato_id FROM anomalie a WHERE a.invio_id = i.id"
+                 " AND a.deleted_at IS NULL) WHERE x IS NOT NULL) AS scansioni"
                  " FROM invii i JOIN users u ON u.id = i.sent_by")
 
 
@@ -281,7 +334,9 @@ def create_invio(body: InvioIn, request: Request, admin: CurrentUser = Depends(r
             for r in rows:
                 r["o_allegato_n"], r["r_allegati_n"] = nums[r["id"]]
             pdf = reports.build_pdf(info, rows)
-            msg = _email_for(cfg, info, rows, pdf)
+            scansioni = _scansioni_pdf(conn, info, rows)
+            _check_size(pdf, scansioni)
+            msg = _email_for(cfg, info, rows, pdf, scansioni)
             cur = conn.execute(
                 "INSERT INTO invii (anno, prog, data_invio, settimana, mese, sent_by, recipients,"
                 " smtp_message_id, esito, created_at, pdf) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_corso', ?, ?)",
@@ -352,6 +407,18 @@ def invio_pdf(invio_id: int, db=Depends(get_db)):
         "Cache-Control": "no-store", "Content-Security-Policy": PDF_CSP})
 
 
+@router.get("/invii/{invio_id}/scansioni.pdf")
+def invio_scansioni_pdf(invio_id: int, db=Depends(get_db)):
+    with db.read() as conn:
+        inv, info, rows = _load_invio(conn, invio_id)
+        pdf = _scansioni_pdf(conn, info, rows)
+    if pdf is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Questo invio non ha scansioni")
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f'inline; filename="{reports.nome_pdf_allegati(info)}"',
+        "Cache-Control": "no-store", "Content-Security-Policy": PDF_CSP})
+
+
 @router.post("/invii/{invio_id}/reinvia")
 def reinvia(invio_id: int, request: Request, admin: CurrentUser = Depends(require_admin), db=Depends(get_db)):
     """Manda di nuovo l'email di un invio già registrato (stesso «Invio prog.»)."""
@@ -361,11 +428,14 @@ def reinvia(invio_id: int, request: Request, admin: CurrentUser = Depends(requir
         with db.read() as conn:
             cfg = mailer.load_config(conn)
             inv, info, rows = _load_invio(conn, invio_id)
+            scansioni = _scansioni_pdf(conn, info, rows)
         if not rows:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="Questo invio non ha righe")
         if inv["esito"] == "in_corso":
             raise HTTPException(status.HTTP_409_CONFLICT, detail="Questo invio è ancora in corso")
-        msg = _email_for(cfg, info, rows, _sent_pdf(inv, info, rows), reinvio=True)
+        pdf = _sent_pdf(inv, info, rows)
+        _check_size(pdf, scansioni)
+        msg = _email_for(cfg, info, rows, pdf, scansioni, reinvio=True)
         try:
             refused = mailer.send(cfg, msg)
         except mailer.MailError as exc:

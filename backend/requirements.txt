@@ -8,3 +8,8 @@ sqlcipher3==0.6.5
 # Fase 3: PDF dell'invio (A4 orizzontale) ed export Excel, puro Python
 fpdf2>=2.8,<3
 XlsxWriter>=3.2,<4
+# Scansioni nel campo «Allegato PTF»: compressione immagini, PDF rasterizzati, foto HEIC dell'iPhone
+# (wheel precompilati per aarch64; elaborate in un processo separato, vedi app/scan_worker.py)
+Pillow>=10.4,<14
+pypdfium2>=4.30,<6
+pillow-heif>=0.18,<2
