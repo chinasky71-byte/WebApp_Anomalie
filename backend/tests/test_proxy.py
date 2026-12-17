@@ -129,3 +129,20 @@ def test_riga_per_fail2ban(app, users, sec_records):
     msgs = [r.getMessage() for r in sec_records]
     assert msgs.count("login fallito ip=203.0.113.50") == 5
     assert "login bloccato ip=203.0.113.50" in msgs
+
+
+def test_filtro_fail2ban_riconosce_la_riga_del_journal():
+    # Con backend systemd fail2ban confronta «<host> <programma>[<pid>]: <messaggio>»
+    import re
+    from pathlib import Path
+
+    conf = Path(__file__).resolve().parents[2] / "deploy" / "fail2ban" / "registro-login.conf"
+    rx = next(line.split("=", 1)[1].strip() for line in conf.read_text().splitlines()
+              if line.startswith("failregex"))
+    rx = re.compile(rx.replace("<ADDR>", r"(?P<ip>[0-9a-fA-F.:]+)"))
+    m = rx.search("registro python[812]: WARNING registro.sicurezza: login fallito ip=203.0.113.7")
+    assert m and m.group("ip") == "203.0.113.7"
+    assert rx.search("registro python3: WARNING registro.sicurezza: login bloccato ip=2001:db8::5")
+    # righe che non devono valere come tentativo di un altro IP
+    assert not rx.search("registro python[1]: WARNING registro.sicurezza: login fallito ip=1.2.3.4 x")
+    assert not rx.search('registro python[1]: INFO: 1.2.3.4:0 - "POST /api/auth/login HTTP/1.1" 401')

@@ -127,5 +127,6 @@ Le migrazioni del database si applicano da sole; chiave, dati e impostazioni res
 - Consigliato: `sudo apt install unattended-upgrades` per gli aggiornamenti di sicurezza automatici e un
   firewall che lasci aperte solo le porte 80 e 443, e SSH solo dalla rete locale:
   `sudo apt install ufw && sudo ufw allow 80,443/tcp && sudo ufw allow from 192.168.0.0/16 to any port 22 proto tcp && sudo ufw enable`
+  e, perché i PC trovino `registro.local`, `sudo ufw allow from 192.168.0.0/16 to any port 5353 proto udp`
   (adatta `192.168.0.0/16` alla rete dell'ufficio; con la modalità Cloudflare la 80 e la 443 servono solo alla rete locale).
 - Accesso da Internet: protezioni aggiuntive (fail2ban, filtro per paese, Cloudflare Access) in [ACCESSO-REMOTO.md](ACCESSO-REMOTO.md).

@@ -6,7 +6,7 @@
 #
 #   sudo deploy/accesso-remoto.sh stato
 #   sudo deploy/accesso-remoto.sh lan
-#   sudo deploy/accesso-remoto.sh ddns NOME.ddns.net [--email tu@esempio.it] [--geo IT | --no-geo]
+#   sudo deploy/accesso-remoto.sh ddns NOME.ddns.net [--email tu@esempio.it | --no-email] [--geo IT | --no-geo]
 #   sudo deploy/accesso-remoto.sh ddns-client noip | duckdns | nessuno
 #   sudo deploy/accesso-remoto.sh cloudflare registro.tuodominio.it
 #   sudo deploy/accesso-remoto.sh applica          (lo usa install.sh: riapplica la scelta salvata)
@@ -29,7 +29,8 @@ info() { echo "==> $*"; }
 [ -d "$DEP/caddy" ] || die "repository non trovato in $APP"
 
 # ---------------------------------------------------------------- impostazioni salvate
-MODO=lan; HOST_LAN=registro.local; HOST_PUBBLICO=""; ACME_EMAIL=""; GEO=""
+# GEO=IT: il filtro per paese è acceso alla prima attivazione del DDNS (spegnibile con --no-geo)
+MODO=lan; HOST_LAN=registro.local; HOST_PUBBLICO=""; ACME_EMAIL=""; GEO=IT
 leggi_conf() {
   [ -r "$CONF" ] || return 0
   local k v
@@ -92,19 +93,27 @@ genera_caddyfile() {
   esac
 }
 
-applica_caddy() {
-  local tmp
-  tmp=$(mktemp /etc/caddy/.Caddyfile.XXXXXX)
-  genera_caddyfile "$tmp"
-  chmod 0644 "$tmp"
+# Genera e controlla il nuovo Caddyfile PRIMA di toccare qualsiasi servizio
+CADDY_NUOVO=""
+trap 'if [ -n "$CADDY_NUOVO" ]; then rm -f "$CADDY_NUOVO"; fi' EXIT
+prepara_caddy() {
+  local log
+  CADDY_NUOVO=$(mktemp /etc/caddy/.Caddyfile.XXXXXX)
+  genera_caddyfile "$CADDY_NUOVO"
+  chmod 0644 "$CADDY_NUOVO"
   install -d -o caddy -g caddy /var/log/caddy
-  if ! runuser -u caddy -- env HOME=/var/lib/caddy caddy validate --adapter caddyfile --config "$tmp" >/tmp/caddy-validate.log 2>&1; then
-    cat /tmp/caddy-validate.log >&2
-    rm -f "$tmp"
+  log=$(mktemp)
+  if ! runuser -u caddy -- env HOME=/var/lib/caddy caddy validate --adapter caddyfile --config "$CADDY_NUOVO" >"$log" 2>&1; then
+    cat "$log" >&2
+    rm -f "$CADDY_NUOVO" "$log"
     die "configurazione di Caddy non valida: nessuna modifica applicata"
   fi
-  [ -f /etc/caddy/Caddyfile ] && cp -p /etc/caddy/Caddyfile /etc/caddy/Caddyfile.precedente
-  mv -f "$tmp" /etc/caddy/Caddyfile
+  rm -f "$log"
+}
+
+applica_caddy() {
+  if [ -f /etc/caddy/Caddyfile ]; then cp -p /etc/caddy/Caddyfile /etc/caddy/Caddyfile.precedente; fi
+  mv -f "$CADDY_NUOVO" /etc/caddy/Caddyfile
   systemctl enable caddy >/dev/null 2>&1 || true
   if systemctl is-active --quiet caddy; then systemctl reload caddy; else systemctl restart caddy; fi
 }
@@ -130,7 +139,10 @@ imposta_origine() {
 # ---------------------------------------------------------------- fail2ban (solo DDNS)
 fail2ban_on() {
   info "fail2ban (blocco degli IP dopo troppi accessi falliti)"
-  apt-get install -y -qq fail2ban python3-systemd nftables >/dev/null
+  if ! command -v fail2ban-client >/dev/null 2>&1 || ! dpkg -s python3-systemd >/dev/null 2>&1; then
+    apt-get update -qq
+    apt-get install -y -qq fail2ban python3-systemd nftables >/dev/null
+  fi
   install -m 0644 "$DEP/fail2ban/registro-login.conf" /etc/fail2ban/filter.d/registro-login.conf
   install -m 0644 "$DEP/fail2ban/registro-base.local" /etc/fail2ban/jail.d/registro-base.local
   install -m 0644 "$DEP/fail2ban/registro-anomalie.local" /etc/fail2ban/jail.d/registro-anomalie.local
@@ -139,25 +151,34 @@ fail2ban_on() {
     > /etc/systemd/system/fail2ban.service.d/registro.conf
   systemctl daemon-reload
   systemctl enable fail2ban >/dev/null 2>&1
-  systemctl restart fail2ban
+  if ! systemctl restart fail2ban; then
+    journalctl -u fail2ban -n 15 --no-pager -o cat >&2 || true
+    die "fail2ban non è partito"
+  fi
 }
 fail2ban_off() {
   if [ -f /etc/fail2ban/jail.d/registro-anomalie.local ]; then
     rm -f /etc/fail2ban/jail.d/registro-anomalie.local
-    if systemctl is-active --quiet fail2ban; then systemctl restart fail2ban || true; fi
+    # installato solo per il DDNS: senza porte aperte non serve, si libera la memoria
+    systemctl disable --now fail2ban >/dev/null 2>&1 || true
   fi
 }
 
 # ---------------------------------------------------------------- filtro per paese (solo DDNS)
 geo_on() {
   info "Filtro per paese: $GEO"
-  apt-get install -y -qq nftables curl >/dev/null
+  command -v nft >/dev/null 2>&1 || { apt-get update -qq; apt-get install -y -qq nftables >/dev/null; }
   install -m 0644 "$DEP/systemd/registro-geo.service" "$DEP/systemd/registro-geo-aggiorna.service" \
     "$DEP/systemd/registro-geo-aggiorna.timer" /etc/systemd/system/
   systemctl daemon-reload
   systemctl enable registro-geo.service registro-geo-aggiorna.timer >/dev/null 2>&1
   systemctl start registro-geo-aggiorna.timer
-  systemctl restart registro-geo.service || echo "ATTENZIONE: filtro per paese non applicato, vedi: journalctl -u registro-geo" >&2
+  if systemctl is-active --quiet registro-geo.service; then
+    # già attivo: riapplica dagli elenchi salvati (scarica solo i paesi nuovi)
+    "$DEP/geo-filtro.sh" applica || echo "ATTENZIONE: filtro per paese non applicato" >&2
+  else
+    systemctl start registro-geo.service || echo "ATTENZIONE: filtro per paese non applicato, vedi: journalctl -u registro-geo" >&2
+  fi
 }
 geo_off() {
   if [ -f /etc/systemd/system/registro-geo.service ]; then
@@ -169,6 +190,18 @@ geo_off() {
 # ---------------------------------------------------------------- aggiornamento DDNS dal Pi
 ddns_client_off() {
   systemctl disable --now registro-ddns.timer >/dev/null 2>&1 || true
+}
+
+# Tornando in modalità DDNS: se l'aggiornamento dal Pi era configurato, riparte con il nome attuale
+ddns_client_riprendi() {
+  [ -f "$ETC/ddns.env" ] || return 0
+  sed -i "s/^DDNS_HOST=.*/DDNS_HOST=$HOST_PUBBLICO/" "$ETC/ddns.env"
+  if [ "$(sed -n 's/^DDNS_SERVIZIO=//p' "$ETC/ddns.env")" = duckdns ] && [[ "$HOST_PUBBLICO" != *.duckdns.org ]]; then
+    echo "ATTENZIONE: aggiornamento DuckDNS configurato ma il nome non è .duckdns.org: lo spengo." >&2
+    ddns_client_off; return 0
+  fi
+  rm -f /var/lib/private/registro-ddns/ultimo-ip /var/lib/registro-ddns/ultimo-ip 2>/dev/null || true
+  systemctl enable --now registro-ddns.timer >/dev/null 2>&1 || true
 }
 
 env_quote() {
@@ -192,13 +225,13 @@ ddns_client() {
   [ "$MODO" = ddns ] && [ -n "$HOST_PUBBLICO" ] || die "prima attiva la modalità: $0 ddns NOME.ddns.net"
   local u="" p="" t=""
   if [ "$servizio" = noip ]; then
-    read -r -p "No-IP: nome utente (o username della DDNS Key): " u
-    read -r -s -p "No-IP: password (o password della DDNS Key): " p; echo
+    IFS= read -r -p "No-IP: nome utente (o username della DDNS Key): " u
+    IFS= read -r -s -p "No-IP: password (o password della DDNS Key): " p; echo
     [ -n "$u" ] && [ -n "$p" ] || die "utente e password obbligatori"
     [[ "$u$p" != *$'\n'* ]] || die "caratteri non validi"
   else
     [[ "$HOST_PUBBLICO" == *.duckdns.org ]] || die "con DuckDNS il nome deve finire in .duckdns.org"
-    read -r -s -p "DuckDNS: token (dalla pagina di duckdns.org): " t; echo
+    IFS= read -r -s -p "DuckDNS: token (dalla pagina di duckdns.org): " t; echo
     [[ "$t" =~ ^[A-Za-z0-9-]{20,64}$ ]] || die "token DuckDNS non valido"
   fi
   local tmp; tmp=$(mktemp "$ETC/.ddns.XXXXXX")
@@ -243,11 +276,11 @@ cloudflared_installa() {
     apt-get install -y -qq cloudflared >/dev/null
   fi
   local v
-  v=$(cloudflared --version 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]+\.[0-9]+' | head -n1)
+  v=$(cloudflared --version 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]+\.[0-9]+' | head -n1 || true)
   if [ -z "$v" ] || ! versione_ok "$v" "$CF_MIN_VERSION"; then
     info "Aggiornamento di cloudflared (trovata ${v:-?}, serve $CF_MIN_VERSION o più recente)"
     apt-get install -y -qq --only-upgrade cloudflared >/dev/null || true
-    v=$(cloudflared --version 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]+\.[0-9]+' | head -n1)
+    v=$(cloudflared --version 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]+\.[0-9]+' | head -n1 || true)
     versione_ok "${v:-0}" "$CF_MIN_VERSION" || die "cloudflared $v troppo vecchio"
   fi
   # il pacchetto può installare un proprio servizio «cloudflared»: qui si usa solo registro-cloudflared
@@ -260,27 +293,29 @@ cloudflared_installa() {
 cloudflared_token() {
   install -d -m 0700 /etc/cloudflared
   if [ -s "$CF_TOKEN" ] && [ "${NUOVO_TOKEN:-0}" != 1 ]; then return 0; fi
+  [ -t 0 ] || die "manca il token del tunnel: lancia a mano  sudo $0 cloudflare ${HOST_PUBBLICO:-NOME}"
   echo "Incolla il token del tunnel (Zero Trust > Networks > Tunnels > il tuo tunnel > «Install"
   echo "and run a connector»: è la lunga stringa dopo «service install» oppure «--token»)."
   local t
-  read -r -s -p "Token: " t; echo
+  IFS= read -r -s -p "Token: " t || true; echo
   t=${t##* }   # se è stato incollato tutto il comando, tiene solo l'ultima parola
   [[ "$t" =~ ^[A-Za-z0-9_=+/-]{50,}$ ]] || die "token non valido"
   ( umask 077; printf '%s' "$t" > "$CF_TOKEN" )
   chown root:root "$CF_TOKEN"; chmod 0600 "$CF_TOKEN"
 }
 
-cloudflare_on() {
+cloudflare_prepara() {
   cloudflared_installa
   cloudflared_token
+}
+
+cloudflare_on() {
   sed "s#@CLOUDFLARED@#$(command -v cloudflared)#" "$DEP/systemd/registro-cloudflared.service" \
     > /etc/systemd/system/registro-cloudflared.service
   chmod 0644 /etc/systemd/system/registro-cloudflared.service
   systemctl daemon-reload
   systemctl enable registro-cloudflared >/dev/null 2>&1
-  systemctl restart registro-cloudflared
-  sleep 3
-  if systemctl is-active --quiet registro-cloudflared; then
+  if systemctl restart registro-cloudflared && sleep 3 && systemctl is-active --quiet registro-cloudflared; then
     info "Tunnel attivo."
   else
     journalctl -u registro-cloudflared -n 15 --no-pager -o cat >&2 || true
@@ -295,23 +330,28 @@ cloudflare_off() {
 
 # ---------------------------------------------------------------- applicazione della modalità
 applica() {
+  # 1. controlli e preparativi che possono fallire: nessun servizio è ancora stato toccato
+  case "$MODO" in lan|ddns|cloudflare) ;; *) die "modalità sconosciuta: $MODO" ;; esac
+  prepara_caddy
+  if [ "$MODO" = cloudflare ]; then cloudflare_prepara; fi
+  # 2. cambio di modalità (accesso.env va scritto prima: geo-filtro.sh legge da lì i paesi)
+  scrivi_conf
   case "$MODO" in
     lan)
       cloudflare_off; ddns_client_off; geo_off; fail2ban_off ;;
     ddns)
       cloudflare_off
       fail2ban_on
-      if [ -n "$GEO" ]; then geo_on; else geo_off; fi ;;
+      if [ -n "$GEO" ]; then geo_on; else geo_off; fi
+      ddns_client_riprendi ;;
     cloudflare)
       ddns_client_off; geo_off; fail2ban_off ;;
-    *) die "modalità sconosciuta in $CONF: $MODO" ;;
   esac
   imposta_origine
   info "Caddy (HTTPS)"
   applica_caddy
   # in modalità cloudflare il tunnel parte dopo Caddy, che deve già ascoltare su 127.0.0.1:8080
-  [ "$MODO" = cloudflare ] && cloudflare_on
-  return 0
+  if [ "$MODO" = cloudflare ]; then cloudflare_on; fi
 }
 
 stato() {
@@ -368,29 +408,28 @@ case "$CMD" in
   applica)
     leggi_conf
     [ -n "${1:-}" ] && { nome_valido "$1" || die "nome per la rete locale non valido: $1"; HOST_LAN=${1,,}; }
-    scrivi_conf
     applica ;;
   lan)
     leggi_conf
     MODO=lan
-    scrivi_conf; applica; istruzioni_router ;;
+    applica; istruzioni_router ;;
   ddns)
     leggi_conf
     h=${1:-}; shift || true
     dominio_pubblico_valido "$h" || die "uso: $0 ddns NOME.ddns.net [--email ...] [--geo IT|--no-geo]"
     [ "${h,,}" != "${HOST_LAN,,}" ] || die "il nome pubblico deve essere diverso da quello di rete locale"
-    [ "$MODO" = ddns ] || GEO=IT   # alla prima attivazione il filtro Italia è acceso
     while [ $# -gt 0 ]; do
       case "$1" in
         --email) email_valida "${2:-}" || die "email non valida"; ACME_EMAIL=$2; shift 2 ;;
         --geo) [[ "${2:-}" =~ ^[A-Za-z]{2}(,[A-Za-z]{2})*$ ]] || die "paesi: codici di 2 lettere, es. IT oppure IT,SM"
                GEO=${2^^}; shift 2 ;;
         --no-geo) GEO=""; shift ;;
+        --no-email) ACME_EMAIL=""; shift ;;
         *) die "opzione sconosciuta: $1" ;;
       esac
     done
     MODO=ddns; HOST_PUBBLICO=${h,,}
-    scrivi_conf; applica; istruzioni_router ;;
+    applica; istruzioni_router ;;
   ddns-client) ddns_client "${1:-}" ;;
   cloudflare)
     leggi_conf
@@ -398,7 +437,7 @@ case "$CMD" in
     dominio_pubblico_valido "$h" || die "uso: $0 cloudflare registro.tuodominio.it"
     [ "${h,,}" != "${HOST_LAN,,}" ] || die "il nome pubblico deve essere diverso da quello di rete locale"
     MODO=cloudflare; HOST_PUBBLICO=${h,,}
-    scrivi_conf; applica; istruzioni_router ;;
+    applica; istruzioni_router ;;
   *)
     sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
     exit 2 ;;

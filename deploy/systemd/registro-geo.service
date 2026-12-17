@@ -3,6 +3,8 @@
 Description=Registro Anomalie - filtro per paese (nftables)
 Wants=network-online.target
 After=network-online.target nftables.service
+# un riavvio di nftables (flush ruleset) toglierebbe il filtro: lo si riapplica insieme
+PartOf=nftables.service
 
 [Service]
 Type=oneshot

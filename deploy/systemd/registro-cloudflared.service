@@ -9,9 +9,8 @@ Wants=network-online.target
 
 [Service]
 Type=notify
-ExecStart=@CLOUDFLARED@ tunnel --no-autoupdate --loglevel info run
+ExecStart=@CLOUDFLARED@ tunnel --no-autoupdate --loglevel info run --token-file %d/tunnel-token
 LoadCredential=tunnel-token:/etc/cloudflared/registro.token
-Environment=TUNNEL_TOKEN_FILE=%d/tunnel-token
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=60
@@ -19,7 +18,7 @@ TimeoutStartSec=60
 # Risorse: cloudflared usa ~30-60 MB
 MemoryHigh=150M
 MemoryMax=256M
-TasksMax=64
+TasksMax=256
 
 # Isolamento: utente temporaneo senza privilegi
 DynamicUser=yes

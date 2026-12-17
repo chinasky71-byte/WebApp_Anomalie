@@ -88,7 +88,7 @@ Nella sezione *Port forwarding* / *Inoltro porte* / *Virtual server* / *NAT* del
 sudo deploy/accesso-remoto.sh ddns registro-tuaazienda.ddns.net --email tua@email.it
 ```
 
-- `--email` (facoltativa) riceve gli avvisi di Let's Encrypt.
+- `--email` (facoltativa) riceve gli avvisi di Let's Encrypt (`--no-email` per toglierla).
 - Il **filtro per paese** è acceso per l'Italia: da Internet la porta 443 risponde solo a IP italiani
   (la rete locale è sempre ammessa). Altri paesi: `--geo IT,SM`. Per spegnerlo: `--no-geo`
   (allora basta la sola porta 443 sul router e la 80 si può chiudere).
@@ -206,9 +206,11 @@ utente e password del Registro. Per aggiungere o togliere una persona basta modi
 | qualsiasi → Cloudflare | `sudo deploy/accesso-remoto.sh cloudflare registro.dominio.it` | chiudi 443 e 80 |
 | qualsiasi → solo rete locale | `sudo deploy/accesso-remoto.sh lan` | chiudi 443 e 80 |
 
-Lo script spegne da solo i servizi della modalità precedente (tunnel, fail2ban, filtro per paese,
-aggiornamento DDNS) e controlla la configurazione di Caddy prima di applicarla: se non è valida
-non cambia nulla. La configurazione precedente resta in `/etc/caddy/Caddyfile.precedente`.
+Lo script prima controlla tutto (configurazione di Caddy, cloudflared e token del tunnel): se
+qualcosa non va si ferma senza aver cambiato nulla. Poi spegne i servizi della modalità precedente
+(tunnel, fail2ban, filtro per paese, aggiornamento DDNS) e accende quelli nuovi. Tornando al DDNS,
+filtro per paese, email e aggiornamento dal Pi riprendono come erano stati impostati.
+La configurazione precedente di Caddy resta in `/etc/caddy/Caddyfile.precedente`.
 
 ## Memoria del Raspberry Pi
 

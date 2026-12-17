@@ -4,6 +4,7 @@
 #
 #   geo-filtro.sh avvio      applica l'ultimo elenco salvato, poi prova ad aggiornarlo (all'avvio)
 #   geo-filtro.sh aggiorna   scarica gli elenchi aggiornati e li applica (timer settimanale)
+#   geo-filtro.sh applica    riapplica dagli elenchi salvati (scarica solo quelli mancanti)
 #   geo-filtro.sh rimuovi    toglie il filtro
 #   geo-filtro.sh stato      mostra paesi e numero di reti consentite
 #
@@ -124,6 +125,13 @@ case "${1:-}" in
     aggiorna_elenchi
     applica
     ;;
+  applica)
+    if ! paesi >/dev/null; then rimuovi; echo "Filtro per paese non configurato."; exit 0; fi
+    for p in $(paesi); do
+      if [ ! -s "$CACHE/$p.v4" ]; then aggiorna_elenchi; break; fi
+    done
+    applica
+    ;;
   rimuovi)
     rimuovi
     echo "Filtro per paese rimosso."
@@ -140,7 +148,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    echo "Uso: $0 avvio|aggiorna|rimuovi|stato" >&2
+    echo "Uso: $0 avvio|aggiorna|applica|rimuovi|stato" >&2
     exit 2
     ;;
 esac

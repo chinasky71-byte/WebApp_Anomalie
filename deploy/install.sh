@@ -10,6 +10,8 @@ set -euo pipefail
 
 # nome in rete locale: argomento, altrimenti quello già salvato, altrimenti registro.local
 SAVED_HOST=$(sed -n 's/^HOST_LAN=//p' /etc/registro-anomalie/accesso.env 2>/dev/null | tail -n1 || true)
+# installazioni precedenti: il nome stava in /etc/default/caddy
+[ -n "$SAVED_HOST" ] || SAVED_HOST=$(sed -n 's/^REGISTRO_HOST=//p' /etc/default/caddy 2>/dev/null | tail -n1 || true)
 HOST="${1:-${SAVED_HOST:-${REGISTRO_HOST:-registro.local}}}"
 APP=/opt/registro-anomalie
 DATA=/var/lib/registro-anomalie
@@ -90,6 +92,11 @@ systemctl restart registro-anomalie.service
 echo "==> HTTPS per https://$HOST e accesso da Internet (deploy/ACCESSO-REMOTO.md)"
 # Il Caddyfile lo genera accesso-remoto.sh secondo la modalità salvata (rete locale, DDNS o
 # Cloudflare Tunnel): un aggiornamento non cambia la modalità scelta.
+# il vecchio drop-in passava REGISTRO_HOST a Caddy: il Caddyfile generato non ne ha più bisogno
+if [ -f /etc/systemd/system/caddy.service.d/registro.conf ]; then
+  rm -f /etc/systemd/system/caddy.service.d/registro.conf
+  systemctl daemon-reload
+fi
 "$APP/deploy/accesso-remoto.sh" applica "$HOST"
 
 OK=0
