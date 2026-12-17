@@ -98,7 +98,7 @@ async function pageInvii() {
     'Scansioni: ' + sc.n + (sc.n === 1 ? ' file, ' : ' file, ') + mb(sc.bytes) + ' (secondo allegato dell\'email, stesso ordine delle righe).',
     senza || rivSenza ? h('span', { class: 'warn-inline', text: ' Senza scansione: ' + senza + (senza === 1 ? ' riga' : ' righe')
       + (rivSenza ? ', ' + rivSenza + (rivSenza === 1 ? ' rivendita' : ' rivendite') : '') + ' (le vedi in Validazione).' }) : null,
-    sc.bytes > data.email_max_bytes * 0.9 ? h('span', { class: 'warn-inline', text: ' Attenzione: oltre ' + mb(data.email_max_bytes) + ' l\'email non parte; invia le righe in due volte.' }) : null) : null;
+    sc.bytes > (data.email_max_raw_bytes || data.email_max_bytes) * 0.9 ? h('span', { class: 'warn-inline', text: ' Attenzione: le scansioni sono vicine al limite dell\'email (' + mb(data.email_max_bytes) + ' dopo la codifica): oltre, l\'invio non parte e va fatto in due volte.' }) : null) : null;
 
   sendBtn.addEventListener('click', async () => {
     const p = parseInt(prog.value, 10);

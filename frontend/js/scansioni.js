@@ -37,6 +37,17 @@ export class Scansioni {
       if (f && t) this.upload(t.r, t.k, f);
     });
     this.busy = new Set();
+    this.queue = Promise.resolve();   // un caricamento alla volta, nell'ordine scelto
+    // un file lasciato fuori dalle celle non deve far aprire il file al browser (pagina persa)
+    if (!window.__registroDropGuard) {
+      window.__registroDropGuard = true;
+      ['dragover', 'drop'].forEach(t => document.addEventListener(t, e => {
+        if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files') && !e.defaultPrevented) {
+          e.preventDefault();
+          if (t === 'dragover') e.dataTransfer.dropEffect = 'none';
+        }
+      }));
+    }
   }
 
   // ---------------------------------------------------------------- stato
@@ -46,7 +57,8 @@ export class Scansioni {
   hasRiv(r) { return !!(String(r.f.r_cod || '').trim() || String(r.f.r_den || '').trim()); }
   /** Scansioni mancanti della riga, come testo per i messaggi. */
   missing(r) {
-    if (!this.warn() || (r.id == null && !r.dirty)) return [];
+    // righe validate o inviate (anche quelle di prima delle scansioni): non più rimediabili
+    if (!this.warn() || (r.id == null && !r.dirty) || this.g.locked(r)) return [];
     const out = [];
     if (!r.al.o) out.push(NOME.o);
     if (this.hasRiv(r) && !r.al.r) out.push(NOME.r);
@@ -72,7 +84,8 @@ export class Scansioni {
     // trascina il file sulla cella
     td.addEventListener('dragover', e => {
       const i = +b.dataset.i, r = this.g.rows[i];
-      if (!r || !this.editable(r) || !e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+      if (!r || !this.editable(r) || (k === 'r' && !this.hasRiv(r)) || !e.dataTransfer
+        || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
       e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; td.classList.add('drop');
     });
     td.addEventListener('dragleave', () => td.classList.remove('drop'));
@@ -102,7 +115,7 @@ export class Scansioni {
       const ed = this.editable(r);
       const busy = this.busy.has(r.key + k);
       const needed = k === 'o' || this.hasRiv(r);
-      const miss = !a && needed && this.warn() && !(r.id == null && isBlank(r));
+      const miss = !a && needed && this.warn() && !this.g.locked(r) && !(r.id == null && isBlank(r));
       let cls = 'attb', html, title;
       if (busy) {
         cls += ' busy'; html = '<span class="spin" aria-hidden="true"></span>'; title = 'Caricamento e compressione in corso…';
@@ -116,8 +129,6 @@ export class Scansioni {
         html = miss ? ICON_WARN : ICON_PLUS;
         title = (miss ? 'Manca la scansione ' + NOME[k] + '. ' : '')
           + 'Carica la scansione: clic, Spazio o trascina qui il file (JPG, PNG, HEIC o PDF, max 20 MB). Shift+Ins usa quella della riga sopra.';
-      } else if (miss && this.g.mode === 'admin') {
-        cls += ' miss'; html = ICON_WARN; title = 'Manca la scansione ' + NOME[k];
       } else {
         cls += ' none'; html = ''; title = needed ? 'Nessuna scansione' : 'Rivendita non compilata';
       }
@@ -163,15 +174,28 @@ export class Scansioni {
 
   idx(r) { return this.g.rows.indexOf(r); }
 
-  async upload(r, k, file) {
-    const i = this.idx(r);
-    if (i < 0 || !this.editable(r)) return;
-    if (file.size > MAX_BYTES) { this.g.setMsg('«' + file.name + '» pesa ' + fmtBytes(file.size) + ': al massimo 20 MB.', 'err'); return; }
-    if (!file.size) { this.g.setMsg('«' + file.name + '» è vuoto.', 'err'); return; }
+  upload(r, k, file) {
     const key = r.key + k;
     if (this.busy.has(key)) return;
     this.busy.add(key);
-    this.g.updateRow(i);
+    const j = this.idx(r);
+    if (j >= 0) this.g.updateRow(j);
+    this.queue = this.queue.then(() => this.doUpload(r, k, file)).catch(() => {});
+  }
+
+  async doUpload(r, k, file) {
+    const key = r.key + k;
+    const i = this.idx(r);
+    if (i < 0 || !this.editable(r) || (k === 'r' && !this.hasRiv(r))) {
+      this.busy.delete(key);
+      if (i >= 0) { this.g.updateRow(i); if (k === 'r') this.g.setMsg('Compila prima il cliente della rivendita (T, U), poi carica la sua scansione.', 'info'); }
+      return;
+    }
+    if (file.size > MAX_BYTES || !file.size) {
+      this.busy.delete(key); this.g.updateRow(i);
+      this.g.setMsg(file.size ? '«' + file.name + '» pesa ' + fmtBytes(file.size) + ': al massimo 20 MB.' : '«' + file.name + '» è vuoto.', 'err');
+      return;
+    }
     const gen = this.g.loadGen;
     this.g.setMsg('Riga ' + (i + 1) + ': caricamento e compressione di «' + file.name + '» (' + fmtBytes(file.size) + ')…', 'info');
     try {

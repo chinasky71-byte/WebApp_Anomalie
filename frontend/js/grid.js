@@ -862,6 +862,10 @@ export class Grid {
       }
       // le modifiche restano sullo schermo: basta salvare di nuovo sulla versione aggiornata
       const diff = FIELDS.filter(f => (fresh.f[f] || '') !== (r.f[f] || '')).map(f => LBL[f] || f);
+      ['o', 'r'].forEach(k => {
+        const a = (fresh.al[k] || {}).id, b = (r.al[k] || {}).id;
+        if (a !== b) diff.push(k === 'o' ? 'scansione Allegato PTF' : 'scansione della rivendita');
+      });
       this.setMsg(n() + ' non salvata: era stata modificata sul server' + (r.adminNote ? ' (c\'è una nota dell\'amministratore)' : '')
         + '. Le tue modifiche sono ancora sullo schermo' + (diff.length ? ' (diverse dal server: ' + diff.join(', ') + ')' : '')
         + ': premi Ctrl+S per salvarle.', 'err');

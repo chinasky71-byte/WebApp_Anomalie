@@ -26,8 +26,14 @@ from .anomalie import SELECT_ROW
 router = APIRouter(prefix="/api/admin", tags=["invii"], dependencies=[Depends(require_admin)])
 _send_lock = threading.Lock()
 # Il visualizzatore PDF del browser non funziona con la CSP rigida delle pagine (object-src 'none')
-# Tetto del peso degli allegati di un'email (PDF + scansioni); molti server rifiutano oltre 20-25 MB
+# Tetto del peso degli allegati nell'email già codificati (base64, +37%): molti server rifiutano
+# messaggi oltre 20-25 MB. Con 18 MB gli allegati grezzi possono arrivare a circa 13 MB.
 EMAIL_MAX_BYTES = int(float(os.environ.get("REGISTRO_EMAIL_MAX_MB", "18")) * 1024 * 1024)
+
+
+def _encoded(n: int) -> int:
+    """Byte di un allegato in base64 nell'email (righe da 76 caratteri + a capo)."""
+    return -(-n // 3) * 4 * 78 // 76
 PDF_CSP = "default-src 'none'; object-src 'self'; img-src 'self' data: blob:; style-src 'unsafe-inline'; frame-ancestors 'none'"
 
 
@@ -204,14 +210,28 @@ def _scansioni_pdf(conn: Connection, info: reports.InvioInfo, rows: list[dict[st
     return reports.build_allegati_pdf(info, rows, lambda aid: allegati.pages_of(conn, aid), anteprima=anteprima)
 
 
+def _too_big(total: int) -> HTTPException:
+    mb = lambda n: f"{n / (1024 * 1024):.1f}".replace(".", ",")
+    return HTTPException(status.HTTP_409_CONFLICT, detail=(
+        f"Invio non eseguito: nell'email gli allegati pesano circa {mb(total)} MB, oltre il limite di "
+        f"{mb(EMAIL_MAX_BYTES)} MB accettato da molti server di posta. Invia le righe in due volte "
+        "(rimanda in correzione una parte delle righe e inviale nel prossimo invio)."))
+
+
+def _precheck_size(conn: Connection, ids: list[int]) -> None:
+    """Prima di costruire il PDF delle scansioni (memoria): peso delle scansioni dal database."""
+    ph = ",".join("?" * len(ids))
+    raw = conn.execute(
+        f"SELECT coalesce(sum(bytes_salvati), 0) FROM allegati WHERE id IN (SELECT allegato_id FROM anomalie"
+        f" WHERE id IN ({ph}) UNION SELECT r_allegato_id FROM anomalie WHERE id IN ({ph}))", ids + ids).fetchone()[0]
+    if _encoded(raw) > EMAIL_MAX_BYTES:
+        raise _too_big(_encoded(raw))
+
+
 def _check_size(pdf: bytes, scansioni: bytes | None) -> None:
-    total = len(pdf) + len(scansioni or b"")
+    total = _encoded(len(pdf)) + _encoded(len(scansioni or b""))
     if total > EMAIL_MAX_BYTES:
-        mb = lambda n: f"{n / (1024 * 1024):.1f}".replace(".", ",")
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=(
-            f"Invio non eseguito: gli allegati dell'email pesano {mb(total)} MB, oltre il limite di "
-            f"{mb(EMAIL_MAX_BYTES)} MB accettato da molti server di posta. Invia le righe in due volte "
-            "(rimanda in correzione una parte delle righe e inviale nel prossimo invio)."))
+        raise _too_big(total)
 
 
 @router.get("/invii")
@@ -234,6 +254,8 @@ def list_invii(anno: Optional[int] = Query(None, ge=2000, le=2100), db=Depends(g
             "pending_scansioni": {"n": scan[0], "bytes": scan[1], "righe_senza": mancanti["origine"],
                                   "rivendite_senza": mancanti["rivendita"]},
             "email_max_bytes": EMAIL_MAX_BYTES,
+            # stesso tetto in byte delle scansioni salvate (prima della codifica base64)
+            "email_max_raw_bytes": EMAIL_MAX_BYTES * 76 * 3 // (78 * 4),
             "anno": today.year,
             "smtp_ready": cfg.ready,
             "recipients": cfg.to + cfg.cc,
@@ -329,6 +351,7 @@ def create_invio(body: InvioIn, request: Request, admin: CurrentUser = Depends(r
             if conn.execute("SELECT 1 FROM invii WHERE anno = ? AND prog = ?", (today.year, prog)).fetchone():
                 raise HTTPException(status.HTTP_409_CONFLICT,
                                     detail=f"Invio prog. {prog} del {today.year} esiste già: scegli un altro numero")
+            _precheck_size(conn, ids)
             info = reports.invio_info(prog, today)
             nums = reports.numera_allegati(rows)
             for r in rows:
@@ -428,6 +451,8 @@ def reinvia(invio_id: int, request: Request, admin: CurrentUser = Depends(requir
         with db.read() as conn:
             cfg = mailer.load_config(conn)
             inv, info, rows = _load_invio(conn, invio_id)
+            if rows:
+                _precheck_size(conn, [r["id"] for r in rows])
             scansioni = _scansioni_pdf(conn, info, rows)
         if not rows:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="Questo invio non ha righe")

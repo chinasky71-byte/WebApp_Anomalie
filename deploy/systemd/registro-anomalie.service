@@ -22,6 +22,9 @@ TimeoutStopSec=20
 # Risorse: l'applicazione usa ~100 MB; un tetto evita che un problema blocchi il Raspberry Pi
 MemoryHigh=400M
 MemoryMax=600M
+# se il processo che comprime una scansione supera la memoria, il kernel uccide solo lui
+# (oom_score_adj 1000) e il servizio resta attivo
+OOMPolicy=continue
 TasksMax=128
 
 # Isolamento

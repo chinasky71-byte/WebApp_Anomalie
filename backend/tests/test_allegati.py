@@ -403,3 +403,41 @@ def test_abilitazioni_per_utente(op, adm, users, scan_jpeg):
     u = adm.put(f"/api/admin/users/{users['op1']}", json={"scansioni": True, "scansioni_file_unico": True}).json()
     assert u["scansioni"] and u["scansioni_file_unico"]
     assert upload(op, scan_jpeg).status_code == 201
+
+
+def test_ordine_scansioni_segue_i_numeri_del_pdf_principale():
+    from app import reports
+
+    rows = [
+        {"id": 1, "o_codice_cliente": "1", "o_documento": "A", "allegato_id": None},
+        {"id": 2, "o_codice_cliente": "1", "o_documento": "B", "allegato_id": 10},
+        {"id": 3, "o_codice_cliente": "1", "o_documento": "A", "allegato_id": 11},
+    ]
+    nums = reports.numera_allegati(rows)
+    for r in rows:
+        r["o_allegato_n"], r["r_allegati_n"] = nums[r["id"]]
+    # il documento A (N. 1) ha la scansione sulla riga 3: viene comunque prima del B (N. 2)
+    assert [(aid, kind) for aid, kind, _ in reports.gruppi_scansioni(rows)] == [(11, "o"), (10, "o")]
+    assert reports.numeri_senza_scansione(rows) == []
+
+
+def test_worker_isolato_dai_file():
+    import subprocess
+    import sys
+
+    code = ("from app import scan_worker as w; w._preload(); esito = w._landlock()\n"
+            "try:\n    open('/etc/hostname').read(); print(esito, 'LETTO')\n"
+            "except OSError:\n    print(esito, 'BLOCCATO')")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         cwd=str(allegati.APP_ROOT)).stdout.split()
+    if out[0] != "ok":
+        pytest.skip("Landlock non disponibile su questo kernel")
+    assert out[-1] == "BLOCCATO"
+
+
+def test_immagine_enorme_rifiutata_senza_esaurire_la_memoria(op):
+    im = Image.new("RGB", (7000, 7000), (255, 255, 255))
+    b = io.BytesIO()
+    im.save(b, "PNG")
+    r = upload(op, b.getvalue(), "enorme.png")
+    assert r.status_code == 422 and "troppo grande" in r.json()["detail"]

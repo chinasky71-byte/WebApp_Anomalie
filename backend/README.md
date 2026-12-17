@@ -77,6 +77,16 @@ deve coincidere con l'host.
 | POST | `/api/anomalie` | operatore, admin | salva una riga **completa** → stato `da_validare` |
 | PUT | `/api/anomalie/{id}` | proprietario o admin | riga completa + `row_version`; 409 se cambiata da altri |
 | DELETE | `/api/anomalie/{id}` | proprietario o admin | cancellazione logica, solo prima della validazione (admin: prima dell'invio) |
+| POST | `/api/allegati?nome=` | operatore (se abilitato), admin | corpo = il file (JPG, PNG, HEIC, WebP, PDF ≤ 10 pagine, max 20 MB); compresso in un processo separato → `{id, pagine, bytes, bytes_originale, …}`. Si collega a una riga con `allegato_id` (colonna R) o `r_allegato_id` (rivendita, AA) |
+| GET | `/api/allegati/{id}` · `/api/allegati/{id}/pagine/{n}.jpg` | chi l'ha caricato, chi ha righe che lo usano, admin | dati e pagine JPEG |
+| GET | `/api/admin/invii/anteprima-scansioni.pdf` · `/api/admin/invii/{id}/scansioni.pdf` | admin | secondo allegato dell'email: scansioni nell'ordine dei numeri N./All. del PDF principale |
+
+Scansioni: pagine A4 a 150 dpi, grigio con fondo pulito se il documento è in bianco e nero, a colori se
+ci sono annotazioni colorate; 150–250 KB a pagina. Il processo di compressione ha tetti di memoria
+(420 MB di spazio di indirizzamento) e CPU, `oom_score_adj` 1000 e, dove il kernel lo offre, Landlock
+(nessun accesso ai file). Le scansioni caricate e mai collegate a una riga si cancellano dopo 24 ore;
+quelle di righe inviate restano per sempre. Tetto dell'email: `REGISTRO_EMAIL_MAX_MB` (default 18, dopo la
+codifica base64).
 | POST | `/api/admin/anomalie/validate` | admin | `{items: [{id, row_version}]}`, tutto o niente |
 | POST | `/api/admin/anomalie/{id}/request-correction` | admin | `{note, row_version}` → `da_correggere` |
 | GET/POST | `/api/admin/users` | admin | elenco / crea operatore (password provvisoria, cambio obbligatorio) |

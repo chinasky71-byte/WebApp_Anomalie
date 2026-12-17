@@ -153,6 +153,15 @@ TRUSTED_PROXIES = "127.0.0.1"
 def cmd_serve(args) -> int:
     import uvicorn
 
+    # Memoria e /proc/<pid>/environ del server non leggibili da altri processi dello stesso
+    # utente (es. il processo che comprime le scansioni): la chiave del database resta qui.
+    try:
+        import ctypes
+
+        ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 0
+    except (OSError, AttributeError):
+        pass
+
     uvicorn.run(
         "app.main:create_app",
         factory=True,

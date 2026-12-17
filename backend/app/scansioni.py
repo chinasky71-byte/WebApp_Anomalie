@@ -25,6 +25,9 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 10
 # immagini di partenza: oltre questi pixel il file viene rifiutato (foto da 200 MP o «bombe»)
 MAX_SOURCE_PIXELS = 60_000_000
+# PNG, WebP e HEIC si decodificano a piena risoluzione (4 byte a pixel e copie di lavoro):
+# tetto più basso, per restare sotto il limite di memoria del processo di compressione
+MAX_SOURCE_PIXELS_FULL = 30_000_000
 # A4 a 150 dpi: 1240 × 1754
 BOX_SHORT, BOX_LONG = 1240, 1754
 TARGET_PAGE_BYTES = 220 * 1024
@@ -113,7 +116,7 @@ def _pulisci(ch):
     return flat
 
 
-def _jpeg(img, colore: bool) -> bytes:
+def _jpeg(img, colore: bool) -> tuple[bytes, int, int]:
     q = Q_COLOR if colore else Q_GRAY
     while True:
         buf = io.BytesIO()
@@ -128,14 +131,23 @@ def _jpeg(img, colore: bool) -> bytes:
         smaller = img.resize((round(w * 0.82), round(h * 0.82)), resample=3)
         buf = io.BytesIO()
         smaller.save(buf, "JPEG", quality=Q_MIN, optimize=True, subsampling=2 if colore else 0)
-    return buf.getvalue()
+        return buf.getvalue(), smaller.width, smaller.height
+    return buf.getvalue(), img.width, img.height
 
 
 def comprimi_immagine(img) -> Pagina:
     """Una pagina (immagine PIL già orientata) → JPEG compresso."""
     from PIL import Image
 
-    if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
+    # prima di tutto si riduce (fattore intero, poca memoria): le conversioni sotto lavorano
+    # già sull'immagine piccola
+    if img.mode == "P":
+        img = img.convert("RGBA" if "transparency" in img.info else "RGB")
+    tw, th = _fit(*img.size)
+    factor = min(img.width // tw, img.height // th)
+    if factor >= 2 and img.mode in ("RGB", "RGBA", "L", "LA"):
+        img = img.reduce(factor)
+    if img.mode in ("RGBA", "LA", "PA"):
         # trasparenza su fondo bianco, come sulla carta
         rgba = img.convert("RGBA")
         base = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -154,7 +166,8 @@ def comprimi_immagine(img) -> Pagina:
         out = flat if colore else flat.convert("L")
         del flat
     out = out.point(_LEVELS * (3 if colore else 1))
-    return Pagina(_jpeg(out, colore), out.width, out.height, colore)
+    jpeg, w, h = _jpeg(out, colore)
+    return Pagina(jpeg, w, h, colore)
 
 
 def _apri_immagine(data: bytes, tipo: str):
@@ -171,13 +184,15 @@ def _apri_immagine(data: bytes, tipo: str):
     try:
         img = Image.open(io.BytesIO(data), formats=[fmt])
         w, h = img.size
-        if w * h > MAX_SOURCE_PIXELS or w < 16 or h < 16:
+        limit = MAX_SOURCE_PIXELS if tipo == "jpeg" else MAX_SOURCE_PIXELS_FULL
+        if w * h > limit or w < 16 or h < 16:
             raise ScanError("Immagine troppo grande o troppo piccola")
         if tipo == "jpeg":
             # decodifica già ridotta (1/2, 1/4, 1/8): molta meno memoria per le foto grandi
             img.draft("RGB", (BOX_SHORT, BOX_SHORT))
-        img = ImageOps.exif_transpose(img)
         img.load()
+        # orientamento delle foto: sul posto, senza una seconda copia a piena risoluzione
+        ImageOps.exif_transpose(img, in_place=True)
     except ScanError:
         raise
     except (Image.DecompressionBombError, OSError, SyntaxError, ValueError, Image.UnidentifiedImageError):

@@ -244,23 +244,32 @@ def gruppi_scansioni(rows: list[dict[str, Any]]) -> list[tuple[int, str, list[di
     basso, prima il documento del cliente di origine (colonna R) e poi quello della rivendita
     (colonna AA), come la numerazione «N.».
 
-    Restituisce (id allegato, "o" origine | "r" rivendita, righe che la usano). Ogni scansione
-    compare una volta sola, alla prima riga che la usa; le altre righe dello stesso documento
-    che la condividono sono elencate con lei.
+    Restituisce (id allegato, "o" origine | "r" rivendita, righe che la usano), ordinati per il
+    numero più basso fra quelle righe. Ogni scansione compare una volta sola; le altre righe
+    dello stesso documento che la condividono sono elencate con lei.
     """
     order: list[tuple[int, str]] = []
-    groups: dict[int, list[dict[str, Any]]] = {}
+    groups: dict[tuple[int, str], list[dict[str, Any]]] = {}
     for r in rows:
         for kind, col in (("o", "allegato_id"), ("r", "r_allegato_id")):
             aid = r.get(col)
             if aid is None:
                 continue
-            if aid not in groups:
-                groups[aid] = []
-                order.append((aid, kind))
-            if r not in groups[aid]:
-                groups[aid].append(r)
-    return [(aid, kind, groups[aid]) for aid, kind in order]
+            key = (aid, kind)
+            if key not in groups:
+                groups[key] = []
+                order.append(key)
+            if r not in groups[key]:
+                groups[key].append(r)
+
+    def first_n(key: tuple[int, str]) -> float:
+        col = "o_allegato_n" if key[1] == "o" else "r_allegati_n"
+        nums = [r[col] for r in groups[key] if r.get(col) is not None]
+        return min(nums) if nums else float("inf")
+
+    # ordine dei numeri «N.»/«All.» del PDF principale (a parità, ordine di apparizione)
+    order = sorted(order, key=lambda k: (first_n(k), order.index(k)))
+    return [(aid, kind, groups[(aid, kind)]) for aid, kind in order]
 
 
 def scansioni_mancanti(rows: list[dict[str, Any]]) -> dict[str, list[int]]:

@@ -39,6 +39,11 @@ ORPHAN_HOURS = 24
 MAX_UPLOADS_PER_HOUR = 120
 # una sola compressione alla volta: sul Raspberry Pi CPU e memoria sono poche
 _worker_slot = threading.Semaphore(1)
+# caricamenti in corso o in attesa (ognuno tiene il file in memoria): pochi, e uno per utente.
+# Contatori toccati solo dal ciclo eventi (un worker Uvicorn), quindi senza lock.
+MAX_IN_CODA = 3
+_in_coda = 0
+_utenti_attivi: set[int] = set()
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 IMG_CSP = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'"
 
@@ -61,7 +66,7 @@ def clean_name(raw: str | None) -> str:
     return s or "scansione"
 
 
-def run_worker(data: bytes) -> tuple[str, list[dict[str, Any]]]:
+def run_worker(data: bytes | bytearray) -> tuple[str, list[dict[str, Any]]]:
     """Comprime il file nel processo separato. Restituisce (tipo, pagine con il JPEG)."""
     if not _worker_slot.acquire(timeout=WORKER_TIMEOUT):
         raise ScanFailed(503, "Server occupato con un altro allegato: riprova tra qualche secondo")
@@ -151,7 +156,7 @@ def pages_of(conn: Connection, allegato_id: int) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------ rotte
 
 
-async def _read_body(request: Request) -> bytes:
+async def _read_body(request: Request) -> bytearray:
     declared = request.headers.get("content-length")
     if declared is not None:
         try:
@@ -168,10 +173,10 @@ async def _read_body(request: Request) -> bytes:
                                 detail=f"File troppo grande: al massimo {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
     if not buf:
         raise HTTPException(422, detail="File vuoto")
-    return bytes(buf)
+    return buf  # niente copia: un file da 20 MB resta in memoria una volta sola
 
 
-def _store(db: Database, user: CurrentUser, nome: str, data: bytes, ip: str) -> dict[str, Any]:
+def _store(db: Database, user: CurrentUser, nome: str, data: bytearray, ip: str) -> dict[str, Any]:
     since = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     with db.read() as conn:
         n = conn.execute("SELECT count(*) FROM allegati WHERE created_by = ? AND created_at >= ?",
@@ -208,8 +213,21 @@ async def upload(request: Request, nome: Optional[str] = Query(None, max_length=
     if not user.is_admin and not user.scansioni:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             detail="Caricamento delle scansioni non abilitato per il tuo utente: chiedi all'amministratore")
-    data = await _read_body(request)
-    return await run_in_threadpool(_store, db, user, clean_name(nome), data, client_ip(request))
+    global _in_coda
+    if user.id in _utenti_attivi:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail="Attendi che finisca il caricamento precedente")
+    if _in_coda >= MAX_IN_CODA:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="Server occupato con altri allegati: riprova tra qualche secondo")
+    _in_coda += 1
+    _utenti_attivi.add(user.id)
+    try:
+        data = await _read_body(request)
+        return await run_in_threadpool(_store, db, user, clean_name(nome), data, client_ip(request))
+    finally:
+        _in_coda -= 1
+        _utenti_attivi.discard(user.id)
 
 
 @router.get("/{allegato_id}")
