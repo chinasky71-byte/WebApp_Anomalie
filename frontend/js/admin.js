@@ -120,6 +120,9 @@ async function pageInvii() {
   const newCard = h('section', { class: 'card' },
     h('h2', { text: 'Nuovo invio a FILENI' }),
     h('p', { class: 'sub' }, 'Righe validate non ancora inviate: ', h('span', { class: 'big', text: String(n) })),
+    data.listino_da_prezzare ? h('p', { class: 'sub' }, h('span', { class: 'warn-inline', text: data.listino_da_prezzare
+      + (data.listino_da_prezzare === 1 ? ' riga da validare ha' : ' righe da validare hanno')
+      + ' il prezzo della rivendita «listino»: non partono finché in Validazione non scrivi il prezzo in euro e le validi.' })) : null,
     !data.smtp_ready ? h('div', { class: 'warn' }, 'Email non configurata: completa server, mittente e destinatari in ',
       h('a', { href: '#admin' }, 'Amministrazione › Email'), '.') : null,
     data.smtp_ready ? h('p', { class: 'sub', text: 'Destinatari: ' + data.recipients.join(', ') }) : null,

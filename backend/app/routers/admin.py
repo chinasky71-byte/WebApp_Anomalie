@@ -12,7 +12,7 @@ from .. import audit
 from ..db import IntegrityError, utcnow
 from ..deps import CurrentUser, client_ip, get_db, get_passwords, require_admin
 from ..security import delete_user_sessions
-from ..validation import row_to_api
+from ..validation import LISTINO_BLOCCO, row_to_api
 from .anomalie import fetch_row
 from .causali import causale_out
 
@@ -60,11 +60,14 @@ def validate_rows(body: ValidateIn, request: Request,
                 problems[it.id] = f"stato {row['status']}"
             elif row["row_version"] != it.row_version:
                 problems[it.id] = "modificata nel frattempo"
+            elif row["r_prezzo_listino"]:
+                problems[it.id] = LISTINO_BLOCCO
             else:
                 rows[it.id] = row
         if problems:
             raise HTTPException(status.HTTP_409_CONFLICT, detail={
                 "message": "Nessuna riga validata: alcune righe non sono validabili",
+                "listino": [k for k, v in problems.items() if v == LISTINO_BLOCCO],
                 "rows": {str(k): v for k, v in problems.items()},
             })
         now = utcnow()

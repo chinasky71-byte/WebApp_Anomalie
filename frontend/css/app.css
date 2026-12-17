@@ -247,7 +247,7 @@ h2 { margin: 0; font-size: 16px; font-weight: 700; }
   align-items: center; gap: 4px 12px; }
 .panel-off .det-h { grid-column: 1; justify-content: flex-start; flex-wrap: nowrap; }
 .panel-off .det .meta { grid-column: 2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.panel-off .det > .adm-note, .panel-off .det > .errs, .panel-off .det > .okline { grid-column: 1 / 3; }
+.panel-off .det > .adm-note, .panel-off .det > .errs, .panel-off .det > .okline, .panel-off .det > .lisline { grid-column: 1 / 3; }
 .panel-off .adm-note { padding: 4px 10px; }
 .panel-off .errs { flex-direction: row; flex-wrap: wrap; list-style: none; padding-left: 0; gap: 2px 16px; }
 .panel-off .det-adm { grid-column: 3; grid-row: 1 / span 3; align-self: start; border-top: 0; padding-top: 0;
@@ -302,3 +302,10 @@ h2 { margin: 0; font-size: 16px; font-weight: 700; }
 .warn-inline { color: #9A4400; font-weight: 600; }
 .field.checks { display: flex; flex-direction: column; gap: 6px; grid-column: 1 / -1; }
 .field.checks label { display: flex; gap: 8px; align-items: flex-start; font-weight: 400; }
+
+/* Prezzo della rivendita «listino»: ammesso all'operatore, da sostituire col prezzo prima di validare */
+.t .in.lis { background: #FFF1DC; color: #8A4200; font-style: italic; box-shadow: inset 0 0 0 1.5px #E08A1E; }
+.t .in.lis:focus { box-shadow: inset 0 0 0 2px #B45A00; }
+.foot .n-lis { color: #B45A00; }
+.lisline { margin: 6px 0 0; font: 600 13px/1.35 Inter, sans-serif; color: #8A4200; background: #FFF1DC;
+  border-left: 3px solid #E08A1E; padding: 4px 8px; }

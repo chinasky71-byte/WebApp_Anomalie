@@ -306,6 +306,9 @@ def update_anomalia(anomalia_id: int, body: AnomaliaUpdate, request: Request,
         if not user.is_admin:
             # Salvata dall'operatore: torna (o resta) all'amministratore per la validazione
             new_status, note = "da_validare", None
+        if new_status == "validata" and clean.get("r_prezzo_listino"):
+            # Una riga validata deve avere il prezzo vero: «listino» solo prima della validazione
+            raise validation_error({"r_prezzo": "Riga già validata: serve il prezzo in euro, «listino» non è ammesso"})
         clean.update(status=new_status, correction_note=note, updated_by=user.id,
                      updated_at=utcnow(), row_version=row["row_version"] + 1)
         sets = ", ".join(f"{c} = ?" for c in clean)

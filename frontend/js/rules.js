@@ -26,12 +26,20 @@ export const RIV2REQ = 'Obbligatorio con la causale «Richiesta rivendita ad alt
 export const API_TO_GRID = { causale_id: 'caus', causale_value: 'cval' };
 export const GRID_TO_API = { caus: 'causale_id', cval: 'causale_value' };
 
+// Prezzo della rivendita: oltre all'importo l'operatore può scrivere «listino» (maiuscole o
+// minuscole). La riga si salva, ma il validatore deve sostituirlo con il prezzo prima di validare.
+export const LISTINO = 'listino';
+export const isListino = v => str(v).trim().toLowerCase() === LISTINO;
+// mentre si scrive: «l», «li», … «listino»
+const LISTINO_INCOMPLETO = 'Scrivi «listino» per intero, oppure un importo (es. 3,50)';
+const LISTINO_PREFIX = /^l(i(s(t(i(no?)?)?)?)?)?$/i;
+
 const num = v => parseFloat(String(v).replace(',', '.'));
 const str = v => (v == null ? '' : String(v));
 
 // Errori "di completezza" che non si mostrano finché l'utente non prova a salvare la riga
 export function isQuietError(m) {
-  return m === REQ || m === RIVREQ || m === RIV2REQ || /inserisci/.test(m);
+  return m === REQ || m === LISTINO_INCOMPLETO || m === RIVREQ || m === RIV2REQ || /inserisci/.test(m);
 }
 
 function qtaCheck(um, q, f, e) {
@@ -69,8 +77,11 @@ export function validate(r, causali) {
   qtaCheck(r.r_um, str(r.r_qta).trim(), 'r_qta', e);
   if (e.__um) { delete e.__um; if (!e.r_um) e.r_um = 'Scegli l\'unità di misura (cf o kg)'; }
   const pz = str(r.r_prezzo).trim();
-  if (pz && !e.r_prezzo) {
-    if (!/^\d{1,9}([.,]\d{1,2})?$/.test(pz)) e.r_prezzo = 'Solo numeri, al massimo 2 decimali';
+  if (pz && !e.r_prezzo && !isListino(pz)) {
+    // parola a metà («lis…»): errore «silenzioso», in rosso solo quando si prova a salvare
+    if (LISTINO_PREFIX.test(pz)) e.r_prezzo = LISTINO_INCOMPLETO;
+    else if (/^[a-z]+$/i.test(pz)) e.r_prezzo = 'Scrivi un importo (es. 3,50) oppure «listino»';
+    else if (!/^\d{1,9}([.,]\d{1,2})?$/.test(pz)) e.r_prezzo = 'Solo numeri, al massimo 2 decimali';
     else if (!(num(pz) > 0)) e.r_prezzo = 'Il prezzo deve essere maggiore di 0';
   }
   const sc = str(r.r_sconto).trim();
@@ -89,10 +100,16 @@ export function sanitize(f, v, r) {
   if (f === 'o_cod' || f === 'r_cod' || f === 'o_doc') return /^\d*$/.test(v) ? v : { rej: 'Questo campo accetta solo cifre' };
   if (f === 'o_qta' || f === 'r_qta') {
     const um = f === 'o_qta' ? r.o_um : r.r_um;
+    // «nr» (numero di pezzi) equivale a cf
+    if (/n/i.test(v) && /^[\d\s.,nr]*$/i.test(v)) return { rej: um === 'cf' ? '«nr» equivale a cf: scrivi solo il numero' : '«nr» equivale a cf: scegli cf in U.M. e scrivi solo il numero' };
     if (um === 'cf') return /^\d*$/.test(v) ? v : { rej: 'Con U.M. cf la quantità è un numero intero: niente virgola' };
     return DEC3.test(v) ? v : { rej: 'Quantità: solo numeri, al massimo 3 decimali' };
   }
-  if (f === 'cval' || f === 'r_prezzo' || f === 'r_sconto') return DEC2.test(v) ? v : { rej: 'Solo numeri, al massimo 2 decimali' };
+  if (f === 'r_prezzo') {
+    if (DEC2.test(v) || LISTINO_PREFIX.test(v.trim())) return v;
+    return { rej: /[a-z]/i.test(v) ? 'Prezzo: un importo (es. 3,50) oppure la parola «listino»' : 'Solo numeri, al massimo 2 decimali' };
+  }
+  if (f === 'cval' || f === 'r_sconto') return DEC2.test(v) ? v : { rej: 'Solo numeri, al massimo 2 decimali' };
   return v;
 }
 

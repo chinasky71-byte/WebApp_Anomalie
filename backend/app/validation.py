@@ -9,7 +9,10 @@ così l'interfaccia può mostrare l'errore accanto alla cella:
 * Prezzo € → importo > 0, massimo 2 decimali; Sconto % → 0 < valore ≤ 100;
 * con una causale che richiede la rivendita («Richiesta rivendita ad altro cliente»),
   oppure se la rivendita è compilata anche solo in parte, sono obbligatori nella rivendita
-  Codice Cliente, Denominazione, U.M., Quantità e Prezzo.
+  Codice Cliente, Denominazione, U.M., Quantità e Prezzo;
+* il Prezzo della rivendita accetta anche il testo «listino» (maiuscole o minuscole):
+  la riga si salva, ma non si può validare né inviare finché il validatore non scrive
+  un prezzo numerico (vedi LISTINO_BLOCCO).
 """
 from __future__ import annotations
 
@@ -23,6 +26,8 @@ from typing import Any
 REQ = "Campo obbligatorio"
 RIVREQ = "Rivendita compilata: obbligatori Codice, Denominazione, U.M., Quantità e Prezzo"
 RIV2REQ = "Obbligatorio con la causale «Richiesta rivendita ad altro cliente»"
+LISTINO = "listino"
+LISTINO_BLOCCO = "prezzo rivendita «listino»: scrivi il prezzo in euro al posto di «listino», salva e poi valida"
 
 # Campi esposti dall'API (nomi uguali a quelli del mockup) → colonne del database
 TEXT_FIELDS = {
@@ -86,6 +91,11 @@ def _text(v: Any) -> str:
         return ""
     s = unicodedata.normalize("NFC", str(v))
     return s.strip()
+
+
+def is_listino(v: Any) -> bool:
+    """Prezzo della rivendita scritto come «listino» (spazi e maiuscole non contano)."""
+    return _text(v).casefold() == LISTINO
 
 
 def _dec(s: str) -> Decimal:
@@ -233,9 +243,17 @@ def validate_anomalia(
         for f in RIV_REQUIRED:
             if not raw[f]:
                 errors[f] = RIVREQ
-    clean["r_prezzo_cent"] = _eur_cent(
-        raw["r_prezzo"], "r_prezzo", errors, "Il prezzo deve essere maggiore di 0"
-    )
+    clean["r_prezzo_listino"] = 0
+    if is_listino(raw["r_prezzo"]):
+        clean["r_prezzo_cent"] = None
+        clean["r_prezzo_listino"] = 1
+    elif raw["r_prezzo"] and not any(ch.isdigit() for ch in raw["r_prezzo"]):
+        errors["r_prezzo"] = "Scrivi un importo (es. 3,50) oppure «listino»"
+        clean["r_prezzo_cent"] = None
+    else:
+        clean["r_prezzo_cent"] = _eur_cent(
+            raw["r_prezzo"], "r_prezzo", errors, "Il prezzo deve essere maggiore di 0"
+        )
     clean["r_sconto_bp"] = _pct_bp(raw["r_sconto"], "r_sconto", errors)
 
     # Copia DDT firmato
@@ -306,7 +324,9 @@ def row_to_api(row: dict[str, Any]) -> dict[str, Any]:
         "r_data": row.get("r_data") or "",
         "r_um": row.get("r_um") or "",
         "r_qta": _fmt_dec(row.get("r_qta_milli"), 1000),
-        "r_prezzo": f"{Decimal(row['r_prezzo_cent']) / 100:.2f}" if row.get("r_prezzo_cent") is not None else "",
+        "r_prezzo": (LISTINO if row.get("r_prezzo_listino")
+                     else f"{Decimal(row['r_prezzo_cent']) / 100:.2f}" if row.get("r_prezzo_cent") is not None else ""),
+        "r_prezzo_listino": bool(row.get("r_prezzo_listino")),
         "r_sconto": _fmt_dec(row.get("r_sconto_bp"), 100),
         "r_allegati_n": row.get("r_allegati_n"),
         "r_allegato": ({"id": row["r_allegato_id"], "nome": row.get("r_allegato_nome"),

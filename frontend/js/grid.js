@@ -2,7 +2,7 @@
 import { get, post, put, ApiError } from './api.js';
 import { Scansioni, ATT_KEYS, fmtBytes } from './scansioni.js';
 import {
-  FIELDS, NUM_FIELDS, LBL, API_TO_GRID, GRID_TO_API, validate, sanitize, isEmpty, isQuietError,
+  FIELDS, NUM_FIELDS, LBL, API_TO_GRID, GRID_TO_API, validate, sanitize, isEmpty, isQuietError, isListino,
 } from './rules.js';
 
 const $ = id => document.getElementById(id);
@@ -118,7 +118,9 @@ export class Grid {
     $('btn-val-all').addEventListener('click', () => {
       const idx = this.rows.map((r, i) => i).filter(i => this.rows[i].status === 'da_validare');
       if (!idx.length) { this.setMsg('Nessuna riga «Da validare» tra quelle mostrate.', 'info'); return; }
-      if (!confirm('Validare ' + idx.length + (idx.length === 1 ? ' riga' : ' righe') + ' «Da validare» mostrate?')) return;
+      const nl = idx.filter(i => isListino(this.rows[i].f.r_prezzo)).length;
+      if (!confirm('Validare ' + idx.length + (idx.length === 1 ? ' riga' : ' righe') + ' «Da validare» mostrate?'
+        + (nl ? '\n' + nl + (nl === 1 ? ' riga ha' : ' righe hanno') + ' il prezzo della rivendita «listino»: ' + (nl === 1 ? 'resterà' : 'resteranno') + ' da validare finché non scrivi il prezzo.' : ''))) return;
       this.validateRows(idx);
     });
     $('btn-corr').addEventListener('click', () => { if (this.active != null) this.requestCorrection(this.active, $('corr-note').value); });
@@ -337,7 +339,9 @@ export class Grid {
       inp('r_data', '', { type: 'date', 'aria-label': 'Data rivendita', min: '2000-01-01', max: '2100-12-31' }),
       sel('r_um', UM, 'Unità di misura rivendita'),
       inp('r_qta', 'right', { inputmode: 'decimal', maxlength: '14', 'aria-label': 'Quantità rivendita', autocomplete: 'off' }),
-      inp('r_prezzo', 'right', { inputmode: 'decimal', maxlength: '12', placeholder: '0,00', 'aria-label': 'Prezzo rivendita in euro', autocomplete: 'off' }),
+      // niente tastierino numerico: si può scrivere anche «listino»
+      inp('r_prezzo', 'right', { maxlength: '12', placeholder: '0,00', 'aria-label': 'Prezzo rivendita in euro oppure listino', autocomplete: 'off',
+        autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' }),
       inp('r_sconto', 'right', { inputmode: 'decimal', maxlength: '6', placeholder: '%', 'aria-label': 'Sconto rivendita in percentuale', autocomplete: 'off' }),
     ];
     riv.forEach(td => { td.classList.add('b-riv'); tr.appendChild(td); });
@@ -383,6 +387,9 @@ export class Grid {
     const errs = validate(r.f, this.causAll);
     if (r.al && r.al.r && !String(r.f.r_cod || '').trim() && !String(r.f.r_den || '').trim()) {
       errs.r_all = 'Allegato della rivendita senza rivendita: compila il cliente della rivendita o togli il file';
+    }
+    if (r.status === 'validata' && isListino(r.f.r_prezzo) && !errs.r_prezzo) {
+      errs.r_prezzo = 'Riga già validata: serve il prezzo in euro, «listino» non è ammesso';
     }
     Object.keys(r.serverErrs).forEach(k => { errs[API_TO_GRID[k] || k] = r.serverErrs[k]; });
     return errs;
@@ -449,6 +456,13 @@ export class Grid {
       const show = !!m && (r.showErr || fromServer.has(f) || !isQuietError(m));
       el.classList.toggle('err', show);
       el.title = show ? m : '';
+      if (f === 'r_prezzo') {
+        const lis = !show && isListino(v);
+        el.classList.toggle('lis', lis);
+        if (lis) el.title = this.mode === 'admin'
+          ? 'Prezzo «listino»: scrivi il prezzo in euro, salva (Ctrl+S) e poi valida'
+          : 'Prezzo «listino»: il validatore scriverà il prezzo in euro';
+      }
     });
     if (i === this.active) this.renderDetail();
   }
@@ -465,6 +479,9 @@ export class Grid {
     $('c-val').textContent = String(val);
     $('c-cor').textContent = String(cor);
     $('c-inc').textContent = String(inc);
+    const lis = this.rows.filter(r => r.id != null && !this.locked(r) && isListino(r.f.r_prezzo)).length;
+    $('c-lis').textContent = String(lis);
+    $('c-lis-w').hidden = !lis;
     const senza = this.rows.filter(r => r.id != null && this.scan.missing(r).length).length;
     $('c-scan').textContent = String(senza);
     $('c-scan-w').hidden = !this.scan.warn();
@@ -500,6 +517,11 @@ export class Grid {
     $('det-note-text').textContent = r.adminNote || '';
     const empty = r.id == null && isEmpty(r.f);
     this.scan.detail(r, empty);
+    const lisEl = $('det-lis');
+    lisEl.hidden = !isListino(r.f.r_prezzo) || this.locked(r);
+    lisEl.textContent = this.mode === 'admin'
+      ? 'Prezzo della rivendita «listino»: per validare la riga scrivi il prezzo in euro nella colonna Prezzo (Y) e salva.'
+      : 'Prezzo della rivendita «listino»: la riga si salva, il validatore scriverà il prezzo in euro prima dell\'invio.';
     const list = Object.keys(r._errs || {});
     errsEl.textContent = '';
     if (list.length && !empty) {
@@ -516,6 +538,8 @@ export class Grid {
         : this.locked(r) ? 'Riga ' + (r.proto.sent || r.status === 'inviata' ? 'inviata' : 'validata dall\'amministratore') + ': in sola lettura.'
           : 'Tutti i campi obbligatori sono a posto.';
     }
+    // in Validazione una riga «listino» non è «a posto»: basta l'avviso arancione
+    if (this.mode === 'admin' && !lisEl.hidden) ok.hidden = true;
   }
 
   setMsg(text, tone) {
@@ -709,8 +733,14 @@ export class Grid {
 
   // ------------------------------------------------------------------ amministratore
   async validateRows(indexes) {
-    const list = indexes.map(i => this.rows[i]).filter(r => r && r.id != null && (r.status === 'da_validare' || r.status === 'da_correggere'));
-    if (!list.length) { this.setMsg('Nessuna riga da validare tra quelle scelte.', 'info'); return; }
+    const all = indexes.map(i => this.rows[i]).filter(r => r && r.id != null && (r.status === 'da_validare' || r.status === 'da_correggere'));
+    // prezzo «listino»: il validatore deve prima scrivere il prezzo in euro (sulle righe salvate)
+    const lis = all.filter(r => isListino(r.f.r_prezzo) && !r.dirty && !r.saving);
+    const list = all.filter(r => !lis.includes(r));
+    const nums = rs => rs.map(r => this.rows.indexOf(r) + 1).join(', ');
+    const lisMsg = lis.length ? (lis.length === 1 ? 'Riga ' + nums(lis) + ' non validata' : 'Righe ' + nums(lis) + ' non validate')
+      + ': prezzo della rivendita «listino». Scrivi il prezzo in euro nella colonna Prezzo (Y), salva e poi valida.' : '';
+    if (!list.length) { this.setMsg(lisMsg || 'Nessuna riga da validare tra quelle scelte.', lisMsg ? 'err' : 'info'); return; }
     const dirty = list.filter(r => r.dirty || r.saving);
     if (dirty.length) {
       this.setMsg('Prima salva le modifiche (Ctrl+S) delle righe ' + dirty.map(r => this.rows.indexOf(r) + 1).join(', ') + ', poi validale.', 'err');
@@ -730,8 +760,9 @@ export class Grid {
         if (j >= 0) this.updateRow(j);
       });
       this.renderCounts();
-      this.setMsg(list.length === 1 ? 'Riga ' + (this.rows.indexOf(list[0]) + 1) + ' validata: pronta per l\'invio.'
-        : list.length + ' righe validate: pronte per l\'invio.', 'ok');
+      const done = list.length === 1 ? 'Riga ' + (this.rows.indexOf(list[0]) + 1) + ' validata: pronta per l\'invio.'
+        : list.length + ' righe validate: pronte per l\'invio.';
+      this.setMsg(lisMsg ? done + ' ' + lisMsg : done, lisMsg ? 'err' : 'ok');
     } catch (err) {
       if (err.status === 401) return;
       const rows = err.detail && err.detail.rows ? Object.keys(err.detail.rows).map(id => {
@@ -782,6 +813,9 @@ export class Grid {
     const errs = validate(r.f, this.causAll);
     const rAll = this.rowErrors(r).r_all;
     if (rAll) errs.r_all = rAll;
+    if (r.status === 'validata' && isListino(r.f.r_prezzo) && !errs.r_prezzo) {
+      errs.r_prezzo = 'Riga già validata: serve il prezzo in euro, «listino» non è ammesso';
+    }
     const n = Object.keys(errs).length;
     if (n) {
       r.showErr = true;

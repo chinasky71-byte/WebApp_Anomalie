@@ -247,12 +247,17 @@ def list_invii(anno: Optional[int] = Query(None, ge=2000, le=2100), db=Depends(g
             " (SELECT allegato_id FROM anomalie WHERE status = 'validata' AND deleted_at IS NULL"
             "  UNION SELECT r_allegato_id FROM anomalie WHERE status = 'validata' AND deleted_at IS NULL)").fetchone()
         mancanti = reports.scansioni_mancanti(pending)
+        listino = conn.execute(
+            "SELECT count(*) FROM anomalie WHERE deleted_at IS NULL AND r_prezzo_listino = 1"
+            " AND status IN ('da_validare', 'da_correggere')").fetchone()[0]
         return {
             "items": [_invio_out(r) for r in rows],
             "pending": [{"id": r["id"], "row_version": r["row_version"]} for r in pending],
             "next_prog": _next_prog(conn, today.year),
             "pending_scansioni": {"n": scan[0], "bytes": scan[1], "righe_senza": mancanti["origine"],
                                   "rivendite_senza": mancanti["rivendita"]},
+            # righe ancora da validare con il prezzo della rivendita «listino»
+            "listino_da_prezzare": listino,
             "email_max_bytes": EMAIL_MAX_BYTES,
             # stesso tetto in byte delle scansioni salvate (prima della codifica base64)
             "email_max_raw_bytes": EMAIL_MAX_BYTES * 76 * 3 // (78 * 4),
@@ -340,6 +345,8 @@ def create_invio(body: InvioIn, request: Request, admin: CurrentUser = Depends(r
                     problems[rid] = "non trovata"
                 elif r["status"] != "validata":
                     problems[rid] = f"stato {r['status']}"
+                elif r.get("r_prezzo_listino"):
+                    problems[rid] = "prezzo rivendita «listino»"
                 elif r["row_version"] != versions[rid]:
                     problems[rid] = "modificata nel frattempo"
             if problems:

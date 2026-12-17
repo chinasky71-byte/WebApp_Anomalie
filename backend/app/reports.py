@@ -52,6 +52,13 @@ def fmt_eur(cent: int | None) -> str:
     return "€ " + s.replace(",", "§").replace(".", ",").replace("§", ".")
 
 
+def fmt_prezzo(r: dict[str, Any]) -> str:
+    """Prezzo della rivendita: importo, oppure «listino» se manca ancora (riga non validata)."""
+    if r.get("r_prezzo_listino"):
+        return "listino"
+    return fmt_eur(r.get("r_prezzo_cent"))
+
+
 def fmt_pct(bp: int | None) -> str:
     if bp is None:
         return ""
@@ -227,7 +234,7 @@ def build_pdf(info: InvioInfo, rows: list[dict[str, Any]], *, anteprima: bool = 
             x.cell(r.get("r_documento") or "")
             x.cell(fmt_date(r.get("r_data"), "%y"))
             x.cell(fmt_num(r.get("r_qta_milli"), r.get("r_um")), align="RIGHT")
-            x.cell(fmt_eur(r.get("r_prezzo_cent")), align="RIGHT")
+            x.cell(fmt_prezzo(r), align="RIGHT")
             x.cell(fmt_pct(r.get("r_sconto_bp")), align="RIGHT")
             x.cell(str(r.get("r_allegati_n") or ""))
             if extra:
@@ -369,7 +376,7 @@ def build_allegati_pdf(info: InvioInfo, rows: list[dict[str, Any]], load_pages: 
                 f"{causale_text(r)}: {r['prodotto']} {fmt_num(r['o_qta_milli'], r['o_um'])}" for r in group)
         else:
             dettaglio = "   ·   ".join(
-                f"{r['prodotto']} {fmt_num(r.get('r_qta_milli'), r.get('r_um'))} a {fmt_eur(r.get('r_prezzo_cent'))}"
+                f"{r['prodotto']} {fmt_num(r.get('r_qta_milli'), r.get('r_um'))} a {fmt_prezzo(r)}"
                 + (f" sconto {fmt_pct(r.get('r_sconto_bp'))}" if r.get("r_sconto_bp") else "")
                 + f" (origine: cliente {r['o_codice_cliente']}, doc. {r['o_documento']})" for r in group)
         pages = load_pages(aid)
@@ -501,6 +508,7 @@ def build_xlsx(rows: Iterable[dict[str, Any]]) -> bytes:
         "S": F(**hair, bg_color="#000000"),
         "eur": F(**hair, num_format='_-"€ "* #,##0.00_-;"-€ "* #,##0.00_-;_-"€ "* \\-??_-;_-@_-'),
         "pct": F(**hair, num_format="0.00%"),
+        "listino": F(**hair, align="right", italic=True, font_color="#B45A00"),
         "AA": F(**hair, font_color="#FF0000", bg_color="#FFFF00"),
         "AB": F(**hair),
         "AC": F(**hair, font_size=8, font_color="#0070C0", align="left"),
@@ -571,7 +579,13 @@ def build_xlsx(rows: Iterable[dict[str, Any]]) -> bytes:
         day(n, c, r.get("r_data")); c += 1
         qta(n, c, r.get("r_qta_milli"), r.get("r_um")); c += 1
         pz = r.get("r_prezzo_cent")
-        ws.write_number(n, c, float(Decimal(pz) / 100), f["eur"]) if pz is not None else ws.write_blank(n, c, None, f["eur"])
+        if r.get("r_prezzo_listino"):
+            # riga non ancora validata (export «tutte»): testo fisso, allineato come un importo
+            ws.write_string(n, c, "listino", f["listino"])
+        elif pz is not None:
+            ws.write_number(n, c, float(Decimal(pz) / 100), f["eur"])
+        else:
+            ws.write_blank(n, c, None, f["eur"])
         c += 1
         sc = r.get("r_sconto_bp")
         ws.write_number(n, c, float(Decimal(sc) / 10000), f["pct"]) if sc is not None else ws.write_blank(n, c, None, f["pct"])
