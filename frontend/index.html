@@ -183,41 +183,47 @@
       </table>
     </div>
 
-    <div id="msg" class="msg" role="status" aria-live="polite">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v5M12 16.5v.5"></path></svg>
-      <span id="msg-text"></span>
-    </div>
+    <div class="bottom" id="grid-bottom">
+      <div class="msg-row">
+        <div id="msg" class="msg" role="status" aria-live="polite">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v5M12 16.5v.5"></path></svg>
+          <span id="msg-text"></span>
+        </div>
+        <button type="button" class="tb sm panel-btn" id="btn-panel" aria-controls="kbd-card" aria-keyshortcuts="Alt+P"
+          title="Riduce il pannello in basso a un solo riquadro con la riga corrente, per dare più spazio alla griglia (Alt+P)"><svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg><span id="btn-panel-txt">Riduci pannello</span> <kbd class="kb">Alt+P</kbd></button>
+      </div>
 
-    <div class="panels">
-      <section class="card det" aria-labelledby="det-h">
-        <div class="det-h">
-          <h2 id="det-h">Nessuna riga selezionata</h2>
-          <span id="det-chip" class="chip" hidden></span>
-        </div>
-        <p id="det-meta" class="meta">Clicca una cella della griglia.</p>
-        <div id="det-note" class="adm-note" hidden><strong>Nota dell'amministratore:</strong> <span id="det-note-text"></span></div>
-        <ul id="det-errs" class="errs" hidden></ul>
-        <p id="det-ok" class="okline" hidden></p>
-        <div id="det-adm" class="det-adm" hidden>
-          <label for="corr-note">Nota per l'operatore (rimanda la riga in correzione)</label>
-          <div class="det-adm-row">
-            <input id="corr-note" class="note-in" maxlength="500" placeholder="Es. In fattura lo sconto concordato è 30%, non 35%.">
-            <button type="button" class="tb" id="btn-corr">Chiedi correzione</button>
+      <div class="panels">
+        <section class="card det" aria-labelledby="det-h">
+          <div class="det-h">
+            <h2 id="det-h">Nessuna riga selezionata</h2>
+            <span id="det-chip" class="chip" hidden></span>
           </div>
-        </div>
-      </section>
-      <section class="card kbd-card" aria-labelledby="kb-h">
-        <h2 id="kb-h">Tastiera</h2>
-        <div class="kbd">
-          <span><kbd class="kb">Shift</kbd> + <kbd class="kb">Ins</kbd></span><span>Copia nella cella il valore della stessa colonna dalla riga sopra</span>
-          <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">'</kbd></span><span>Come Shift+Ins (scorciatoia di Excel, alternativa)</span>
-          <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">Shift</kbd> + <kbd class="kb">Ins</kbd></span><span>Copia tutta la riga sopra (righe dello stesso cliente)</span>
-          <span><kbd class="kb">Invio</kbd> / <kbd class="kb">↓</kbd> <kbd class="kb">↑</kbd></span><span>Riga sotto / sopra, stessa colonna; in fondo apre una riga nuova</span>
-          <span><kbd class="kb">Tab</kbd></span><span>Campo successivo (Shift+Tab: precedente)</span>
-          <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">S</kbd></span><span>Salva la riga corrente</span>
-          <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">V</kbd></span><span>Incolla (nella griglia Shift+Ins non incolla)</span>
-        </div>
-      </section>
+          <p id="det-meta" class="meta">Clicca una cella della griglia.</p>
+          <div id="det-note" class="adm-note" hidden><strong>Nota dell'amministratore:</strong> <span id="det-note-text"></span></div>
+          <ul id="det-errs" class="errs" hidden></ul>
+          <p id="det-ok" class="okline" hidden></p>
+          <div id="det-adm" class="det-adm" hidden>
+            <label for="corr-note">Nota per l'operatore (rimanda la riga in correzione)</label>
+            <div class="det-adm-row">
+              <input id="corr-note" class="note-in" maxlength="500" placeholder="Es. In fattura lo sconto concordato è 30%, non 35%.">
+              <button type="button" class="tb" id="btn-corr">Chiedi correzione</button>
+            </div>
+          </div>
+        </section>
+        <section class="card kbd-card" id="kbd-card" aria-labelledby="kb-h">
+          <h2 id="kb-h">Tastiera</h2>
+          <div class="kbd">
+            <span><kbd class="kb">Shift</kbd> + <kbd class="kb">Ins</kbd></span><span>Copia nella cella il valore della stessa colonna dalla riga sopra</span>
+            <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">'</kbd></span><span>Come Shift+Ins (scorciatoia di Excel, alternativa)</span>
+            <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">Shift</kbd> + <kbd class="kb">Ins</kbd></span><span>Copia tutta la riga sopra (righe dello stesso cliente)</span>
+            <span><kbd class="kb">Invio</kbd> / <kbd class="kb">↓</kbd> <kbd class="kb">↑</kbd></span><span>Riga sotto / sopra, stessa colonna; in fondo apre una riga nuova</span>
+            <span><kbd class="kb">Tab</kbd></span><span>Campo successivo (Shift+Tab: precedente)</span>
+            <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">S</kbd></span><span>Salva la riga corrente</span>
+            <span><kbd class="kb">Ctrl</kbd> + <kbd class="kb">V</kbd></span><span>Incolla (nella griglia Shift+Ins non incolla)</span>
+          </div>
+        </section>
+      </div>
     </div>
   </main>
 

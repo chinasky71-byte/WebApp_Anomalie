@@ -28,6 +28,13 @@ fonts/          Inter e Carlito (latin, woff2), licenza SIL OFL 1.1: nessuna ric
   cambiano riga, Ctrl+S salva.
 - Blocchi Protocollo, Rivendita, Note e la densità compatta si scelgono dalla barra «Blocchi»
   (ricordati nel browser).
+- «Riduci pannello» / «Pannello completo» (accanto alla riga dei messaggi, o **Alt+P** anche mentre si
+  scrive in una cella) riduce il pannello in basso a un solo riquadro orizzontale: messaggio corrente,
+  riga corrente con stato ed errori (e, per l'amministratore, la nota di correzione). Ridotto, la pagina
+  occupa esattamente lo schermo e la griglia prende tutto lo spazio libero; il riquadro è alto
+  `clamp(120px, 18vh, 180px)` (≤ 20% dello schermo da 600 px in su), scorre se il contenuto è lungo e resta
+  agganciato in fondo. La scelta è ricordata per utente nel browser (`localStorage`,
+  `registro.grid.panel.u<id>`): dipende dallo schermo in uso, quindi non va sul server.
 - «Inserimento» mostra le righe aperte e quelle validate/inviate degli ultimi 30 giorni (data documento);
   «Le mie anomalie» tutte le proprie righe con filtri per stato, anno e data.
 

@@ -148,6 +148,12 @@ h3.sub { margin: 4px 0 0; font-size: 15px; font-weight: 700; color: #1F2328; }
 .msg.ok { background: #E6F4EC; color: #174F30; border-color: #B9DEC8; }
 .msg svg { flex: none; }
 
+.bottom { display: flex; flex-direction: column; gap: 14px; }
+.msg-row { display: flex; align-items: stretch; gap: 8px; }
+.msg-row .msg { flex: 1 1 auto; min-width: 0; }
+.tb.panel-btn { flex: none; }
+.panel-btn .kb { font-size: 11px; padding: 1px 5px; color: #4A5260; }
+.panel-off .panel-btn .chev { transform: rotate(180deg); }
 .panels { display: flex; flex-wrap: wrap; gap: 14px; align-items: stretch; padding-bottom: 16px; }
 .card { background: #fff; border: 1px solid #D0D4D9; border-radius: 8px; padding: 16px 18px; }
 .det { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
@@ -221,7 +227,40 @@ h2 { margin: 0; font-size: 16px; font-weight: 700; }
 .scrollx { overflow-x: auto; }
 .note-in { width: 100%; min-height: 34px; border: 1px solid #C9CED6; border-radius: 6px; padding: 4px 8px; font: 400 13px Inter, sans-serif; }
 
+/* ------------------------------------------------------------------ pannello in basso ridotto («Pannello guida» spento)
+   La pagina occupa esattamente lo schermo: la griglia prende tutto lo spazio libero e in basso resta un solo
+   riquadro orizzontale ad altezza fissa (messaggio + riga corrente), scorrevole se il contenuto è lungo.
+   Altezza: 18% dello schermo, tra 120 px (leggibile anche a 13") e 180 px (≈ 17% a 1080 px): ≤ 20% da 600 px in su.
+   Se lo spazio non basta (finestre molto basse) la pagina scorre e il riquadro resta agganciato in fondo. */
+.app.on-grid.panel-off { height: 100vh; height: 100dvh; min-height: 0; }
+.app.on-grid.panel-off #page-grid { min-height: 0; overflow-y: auto; }
+.panel-off .gridwrap { flex: 1 1 0; max-height: none; min-height: 120px; }
+.panel-off .bottom { flex: none; height: clamp(120px, 18vh, 180px); overflow-y: auto; gap: 6px; margin-bottom: 12px;
+  background: #fff; border: 1px solid #D0D4D9; border-radius: 8px; padding: 8px 12px;
+  position: sticky; bottom: 12px; z-index: 3; }
+/* schermi bassi (13" con zoom 125-150%): la frase introduttiva lascia il posto alla griglia */
+@media (max-height: 760px) { .panel-off #grid-sub { display: none; } }
+.panel-off .msg-row { flex: none; position: sticky; top: -8px; z-index: 1; background: #fff; }
+.panel-off .msg-row .msg { min-height: 34px; }
+.panel-off .panels { padding-bottom: 0; display: block; }
+.panel-off .det { padding: 0 2px; border: 0; border-radius: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center; gap: 4px 12px; }
+.panel-off .det-h { grid-column: 1; justify-content: flex-start; flex-wrap: nowrap; }
+.panel-off .det .meta { grid-column: 2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel-off .det > .adm-note, .panel-off .det > .errs, .panel-off .det > .okline { grid-column: 1 / 3; }
+.panel-off .adm-note { padding: 4px 10px; }
+.panel-off .errs { flex-direction: row; flex-wrap: wrap; list-style: none; padding-left: 0; gap: 2px 16px; }
+.panel-off .det-adm { grid-column: 3; grid-row: 1 / span 3; align-self: start; border-top: 0; padding-top: 0;
+  border-left: 1px solid #E2E5E9; padding-left: 12px; gap: 4px; }
+.panel-off .det-adm-row { flex-wrap: nowrap; }
+.panel-off .det-adm-row .note-in { flex: 1 1 240px; min-width: 200px; min-height: 36px; }
+.panel-off .det-adm-row .tb { min-height: 36px; white-space: nowrap; }
+
 @media (max-width: 900px) {
   .top, main.page, .foot { padding-left: 12px; padding-right: 12px; }
   .gridwrap { max-height: calc(100vh - 300px); }
+}
+@media (max-width: 1100px) {
+  .panel-off .det { grid-template-columns: auto minmax(0, 1fr); }
+  .panel-off .det-adm { grid-column: 1 / 3; grid-row: auto; border-left: 0; padding-left: 0; }
 }

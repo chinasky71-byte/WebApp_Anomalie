@@ -168,6 +168,7 @@ async function route() {
     });
     const other = page === 'invii' || page === 'admin';
     $('page-grid').hidden = other;
+    $('view-app').classList.toggle('on-grid', !other);
     $('page-admin').hidden = !other;
     $('grid-foot').hidden = other;
     if (!causaliLoaded) {

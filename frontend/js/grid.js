@@ -10,6 +10,8 @@ const CHIP = {
   da_validare: 'Da validare', da_correggere: 'Da correggere', validata: 'Validata', inviata: 'Inviata',
 };
 const PREFS_KEY = 'registro.grid.prefs';
+// Pannello in basso (scorciatoie + dettagli riga): scelta per utente, nel browser in uso.
+const PANEL_KEY = 'registro.grid.panel.u';
 const pad = n => String(n).padStart(2, '0');
 const hhmm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
 const toComma = v => (v == null ? '' : String(v).replace('.', ','));
@@ -44,8 +46,11 @@ export class Grid {
     this.body = $('grid-body');
     this.table = $('grid');
     this.prefs = Object.assign({ proto: true, riv: true, note: true, compatta: false }, this.loadPrefs());
+    this.panelKey = PANEL_KEY + (user && user.id != null ? user.id : 'x');
+    this.panelOn = this.loadPanel();
     this.bind();
     this.applyPrefs();
+    this.applyPanel();
   }
 
   // ------------------------------------------------------------------ preferenze blocchi
@@ -67,6 +72,26 @@ export class Grid {
     d.setAttribute('aria-pressed', String(!!p.compatta));
   }
 
+  // ------------------------------------------------------------------ pannello in basso
+  loadPanel() { try { return localStorage.getItem(this.panelKey) !== '0'; } catch (e) { return true; } }
+  applyPanel() {
+    $('view-app').classList.toggle('panel-off', !this.panelOn);
+    const b = $('btn-panel');
+    $('btn-panel-txt').textContent = this.panelOn ? 'Riduci pannello' : 'Pannello completo';
+    b.title = this.panelOn
+      ? 'Riduce il pannello in basso a un solo riquadro con la riga corrente, per dare più spazio alla griglia (Alt+P)'
+      : 'Riapre il pannello in basso con le scorciatoie da tastiera e i dettagli della riga (Alt+P)';
+    $('kbd-card').hidden = !this.panelOn;
+  }
+  togglePanel() {
+    this.panelOn = !this.panelOn;
+    this.applyPanel();
+    try { localStorage.setItem(this.panelKey, this.panelOn ? '1' : '0'); } catch (e) { /* ignorato */ }
+    // la cella in modifica resta visibile anche se la griglia cambia altezza
+    const c = document.activeElement;
+    if (c && this.body.contains(c) && c.scrollIntoView) c.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
   // ------------------------------------------------------------------ eventi
   bind() {
     document.querySelectorAll('[data-block]').forEach(b => b.addEventListener('click', () => {
@@ -76,6 +101,7 @@ export class Grid {
     $('btn-dens').addEventListener('click', () => {
       this.prefs.compatta = !this.prefs.compatta; this.applyPrefs(); this.savePrefs();
     });
+    $('btn-panel').addEventListener('click', () => this.togglePanel());
     $('btn-add').addEventListener('click', () => {
       const last = this.rows.length - 1;
       if (last < 0) { this.appendRow(true); return; }
@@ -100,6 +126,13 @@ export class Grid {
     this.body.addEventListener('change', e => this.onChange(e));
     this.body.addEventListener('focusin', e => this.onFocus(e));
     this.body.addEventListener('keydown', e => this.onKey(e));
+    document.addEventListener('keydown', e => {
+      // Alt+P: riduce/riapre il pannello in basso (anche mentre si scrive in una cella)
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.code !== 'KeyP' || e.repeat) return;
+      if (document.getElementById('page-grid').hidden || document.getElementById('view-app').hidden) return;
+      e.preventDefault();
+      this.togglePanel();
+    });
     document.addEventListener('keydown', e => {
       if (!e.ctrlKey || (e.key !== 's' && e.key !== 'S') || this.body.contains(e.target)) return;
       if (document.getElementById('page-grid').hidden || document.getElementById('view-app').hidden) return;
@@ -432,6 +465,7 @@ export class Grid {
       if ($('det-adm')) $('det-adm').hidden = true;
       $('det-h').textContent = 'Nessuna riga selezionata';
       $('det-meta').textContent = 'Clicca una cella della griglia.';
+      $('det-meta').title = '';
       chip.hidden = true; note.hidden = true; errsEl.hidden = true; ok.hidden = true;
       return;
     }
@@ -447,6 +481,7 @@ export class Grid {
       if (r.proto.sent) meta += ' · inviata con prog. ' + r.proto.prog + ' del ' + fmtShortDate(r.proto.data);
     }
     $('det-meta').textContent = meta;
+    $('det-meta').title = meta;
     const key = r._key || 'nuova';
     chip.hidden = false; chip.className = 'chip ' + key; chip.textContent = CHIP[key] || key;
     note.hidden = !r.adminNote;
